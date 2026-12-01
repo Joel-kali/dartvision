@@ -14,7 +14,6 @@ services:
     image: ghcr.io/joel-kali/dartvision:0.1.0@sha256:4dd89d5062fd2396618abdbc00773bfd1086fbc5327941c394aa8fc5ef5c83cb
     restart: on-failure
     stop_grace_period: 10s
-    user: "1000:1000"
     volumes:
       - ${APP_DATA_DIR}/data:/data
     environment:

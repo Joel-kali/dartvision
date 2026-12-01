@@ -2,7 +2,7 @@ manifestVersion: 1
 id: eigen-dartvision
 category: gaming
 name: DartVision
-version: "0.1.0"
+version: "0.1.1"
 tagline: Automatische Dart-Erkennung mit ESP32-Kameras
 icon: https://raw.githubusercontent.com/Joel-kali/umbrel-app-store/main/eigen-dartvision/icon.svg
 description: >-
@@ -27,6 +27,6 @@ gallery: []
 path: ""
 defaultUsername: ""
 defaultPassword: ""
-releaseNotes: "Erste Version."
+releaseNotes: "Behebt den Start auf Umbrel (Rechte des Datenordners)."
 submitter: Joel
 submission: ""

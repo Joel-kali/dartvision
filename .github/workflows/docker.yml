@@ -33,6 +33,21 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Smoke test (root-owned data volume, like Umbrel)
+        run: |
+          docker build -t dartvision:smoke server
+          sudo mkdir -p /tmp/dvdata && sudo chown root:root /tmp/dvdata
+          docker run -d --name smoke -p 8000:8000 -v /tmp/dvdata:/data dartvision:smoke
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/healthz; then echo; break; fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:8000/api/state > /dev/null
+          docker exec smoke sh -c 'ls -ln /data'
+          test "$(docker exec smoke awk '/^Uid:/{print $2}' /proc/1/status)" = "1000"
+          test -f /tmp/dvdata/dartvision.db
+          docker logs smoke
+          docker rm -f smoke
       - id: meta
         uses: docker/metadata-action@v5
         with:

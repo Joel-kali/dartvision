@@ -1,0 +1,106 @@
+# DartVision – Aufbau und Inbetriebnahme
+
+## 1. Einkaufsliste
+
+| Teil | Empfehlung | Hinweis |
+|---|---|---|
+| 2× Kamera | **Freenove ESP32-S3-WROOM CAM** mit **OV5640** (oder XIAO ESP32S3 Sense mit OV5640-Modul) | Wichtig: ESP32-**S3** mit **8 MB PSRAM**. OV2640 geht auch, ist aber deutlich unschärfer. |
+| Weitwinkel-Objektiv | OV5640 mit ca. 66–80° Bildwinkel (meist Standard) | Fischaugen (160°) vermeiden: Die starke Verzeichnung wird nicht korrigiert. |
+| Licht | LED-Ring um die Scheibe (z. B. 3×120°-Segmente, neutralweiß) | **Das Wichtigste für zuverlässige Erkennung.** Kein flackerndes Licht und kein Tageslicht, das direkt auf die Scheibe fällt. |
+| Stromversorgung | 5-V-USB-Netzteil (≥ 1 A pro Kamera) oder ein Netzteil mit Verteiler | Lange, dünne USB-Kabel verursachen Spannungsabfall und damit Neustarts. |
+| Halterung | 3D-Druck oder Alu-Winkel am LED-Ring bzw. Surround | Die Kameras dürfen sich beim Treffer nicht bewegen. |
+
+## 2. Montage der Kameras
+
+```
+               20
+          ┌─────────┐
+        ╱             ╲
+       │    Scheibe    │
+        ╲             ╱
+          └─────────┘
+     Kam B ●       ● Kam A        (ca. 7:30 und 4:30 Uhr, also 90° versetzt)
+```
+
+* **Position:** unterhalb der Scheibe bei etwa 4:30 und 7:30 Uhr, rund 30–35 cm vom Bullseye entfernt.
+  Der Winkel zwischen beiden Kameras (von der Mitte aus gesehen) sollte **70–110°** betragen. Daraus wird die Treffer-Position trianguliert.
+* **Abstand vor der Scheibe:** 5–10 cm. Die Kamera schaut flach über die Scheibe und zielt auf die Mitte.
+  So stehen die Darts im Bild deutlich nach oben aus dem Board heraus.
+* **Bildausschnitt:** Die gesamte Scheibe bis zum Doppelring muss sichtbar sein, plus etwas Platz darüber für die Darts.
+  Im Tab *Kameras* gibt es ein Livebild zum Ausrichten.
+* **Schärfe:** Das OV5640-Objektiv lässt sich mit einer Zange drehen (vorher den Kleber vorsichtig lösen).
+  Auf den Bereich zwischen Bull und Triple-Ring scharf stellen.
+* **Nicht** genau gegenüber zueinander montieren (180°), sonst schneiden sich die Sichtlinien zu flach.
+
+## 3. Firmware flashen (Arduino IDE / Sketchforge)
+
+1. Board-Paket **esp32 von Espressif** (Version 3.x) installieren.
+2. Den Ordner `firmware/DartCam` öffnen und in `config.h` eintragen:
+   * `WIFI_SSID` und `WIFI_PASSWORD`
+   * `CAMERA_ID` – `"a"` für die erste und `"b"` für die zweite Kamera
+   * das Kameramodell (`CAMERA_MODEL_FREENOVE_S3` oder `CAMERA_MODEL_XIAO_S3_SENSE`)
+3. Board-Einstellungen:
+   * Freenove bzw. generisches „ESP32-S3-CAM“ (zwei USB-C-Buchsen): **ESP32S3 Dev Module**, PSRAM **OPI PSRAM**,
+     Flash **8 MB**, Partition **8M with spiffs (3MB APP/1.5MB SPIFFS)**.
+     Angeschlossen über die mit **TTL** beschriftete Buchse: USB CDC On Boot **Disabled**.
+     Klappt das Hochladen nicht, **BOOT** gedrückt halten, kurz **RST** drücken, BOOT loslassen.
+     Hat das Modul einen kleinen Antennenstecker (IPEX), die mitgelieferte Antenne anschließen.
+   * XIAO: **XIAO_ESP32S3**, PSRAM **OPI PSRAM**
+   * Klassische ESP32-CAM (AI-Thinker, OV2640, meist mit ESP32-CAM-MB-USB-Platine): **AI Thinker ESP32-CAM**,
+     in `config.h` `CAMERA_MODEL_AI_THINKER` aktivieren. Funktioniert, ist aber deutlich unschärfer als OV5640.
+4. Hochladen und den seriellen Monitor (115200 Baud) öffnen. Die Kamera meldet ihre IP-Adresse.
+5. Spätere Updates gehen auch über WLAN (OTA): Im Port-Menü erscheint `dartcam-a`.
+6. Im Router eine **feste IP** für jede Kamera reservieren.
+
+Kontrolle im Browser: `http://<kamera-ip>/` zeigt ein Vorschaubild und den Status.
+
+## 4. DartVision auf Umbrel installieren
+
+### Variante A: Community App Store (empfohlen)
+
+1. Code auf GitHub hochladen, z. B. als Repository `dartvision`.
+   Beim Pushen eines Tags `v0.1.0` baut GitHub Actions automatisch das Docker-Image für den Pi
+   (`ghcr.io/Joel-kali/dartvision:0.1.0`). Danach in GitHub unter *Packages* das Paket auf **public** stellen.
+2. Den Inhalt von `umbrel-store/` in ein **eigenes** Repository legen (z. B. `dartvision-umbrel-store`).
+   In `docker-compose.yml` und `umbrel-app.yml` dabei `Joel-kali` ersetzen.
+3. In Umbrel: *App Store → ⋯ → Community App Stores* → URL des Store-Repositorys hinzufügen → **DartVision** installieren.
+4. Öffnen: `http://umbrel.local:8091`
+
+### Variante B: direkt mit Docker
+
+```bash
+ssh umbrel@umbrel.local
+git clone https://github.com/Joel-kali/dartvision.git && cd dartvision
+docker compose up -d --build        # → http://umbrel.local:8091
+```
+
+## 5. Einrichtung in der App
+
+1. **Kameras**: Kameras mit ihren IP-Adressen eintragen. Beide sollten nach wenigen Sekunden *online* sein.
+2. **Licht an**, kurz warten, dann bei jeder Kamera *Bildeinstellungen → Belichtung & Weißabgleich fixieren*.
+   Ohne Fixierung regelt die Kamera nach jedem Wurf leicht nach, was falsche Bewegungen erzeugt.
+3. **Kalibrieren**: Für jede Kamera die angezeigten Punkte antippen (Außenkante Doppelring an den Drähten 20|1, 6|10, 3|19, 11|14
+   und gern 2–3 weitere). Beim Ziehen eines Punkts erscheint eine Lupe. Das grüne Gitter muss danach genau auf der Scheibe liegen.
+   Werte unter 1,5 px mittlerer Abweichung sind gut.
+4. Board leer lassen. Nach dem Speichern wird automatisch ein **Referenzbild** aufgenommen.
+5. Spiel starten und werfen.
+
+## 6. Ablauf beim Spielen
+
+* Nach jedem Wurf wartet das System, bis das Board ca. 0,5 s still ist. Dann vergleicht es das Bild mit dem Zustand vorher.
+* Nach 3 Darts (oder einem Bust) erscheint *Darts ziehen*. Sobald das Board wieder leer ist, ist der nächste Spieler dran.
+  Ist ein Dart danebengegangen, einfach ziehen: Fehlende Darts zählen als Miss.
+* Falsch erkannt? Den Dart antippen und korrigieren. Gelb umrandete Darts haben eine niedrige Sicherheit (z. B. knapp am Draht).
+* Die Korrekturen fließen in die Trefferquote im Tab *Statistik* ein. Dort zeigt *Letzte Analysen* für jeden Wurf,
+  was die Kameras gesehen haben (hilfreich bei der Fehlersuche).
+
+## 7. Fehlersuche
+
+| Problem | Lösung |
+|---|---|
+| Kamera *offline* | IP prüfen, `http://<ip>/` im Browser öffnen. Es darf nur **ein** Programm den Stream (Port 81) lesen. |
+| Ständig „Bewegung…“ | Belichtung fixieren, flackerndes Licht vermeiden, *Bewegungsschwelle* in den Einstellungen erhöhen. |
+| Darts werden nicht erkannt | *Statistik → Letzte Analysen* ansehen: Ist der Dart magenta markiert? Wenn nicht, *Mindest-Bildunterschied* senken. |
+| Treffer systematisch verschoben | Neu kalibrieren, dabei weitere Punkte verwenden. Prüfen, ob sich eine Kamera bewegt hat. |
+| Gezogene Darts werden nicht erkannt | *Einstellungen → Referenzbild neu aufnehmen* (bei leerem Board), z. B. nach einer Lichtänderung. |
+| Bild gespiegelt | In den Bildeinstellungen *Horizontal spiegeln* umschalten, danach neu kalibrieren. |

@@ -1,0 +1,96 @@
+"""Full server in demo mode: HTTP API, websocket, simulated cameras and the detection engine."""
+
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.context import AppContext
+from app.main import app
+
+
+@pytest.fixture()
+def client(tmp_path):
+    app.state.ctx = AppContext(tmp_path, simulation=True)
+    with TestClient(app) as c:
+        yield c
+    del app.state.ctx
+
+
+def wait_until(fn, timeout=15.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        v = fn()
+        if v:
+            return v
+        time.sleep(0.1)
+    raise AssertionError("timeout")
+
+
+def test_demo_game_flow(client):
+    st = client.get("/api/state").json()
+    assert st["simulation"] is True
+    assert {c["id"] for c in st["cameras"]} == {"sim-a", "sim-b"}
+    assert all(c["calibrated"] for c in st["cameras"])
+
+    r = client.post("/api/game", json={"mode": "x01", "players": ["Joel", "Gast"], "settings": {"start": 501}})
+    assert r.status_code == 200
+    # wait for the engine to take the empty-board reference
+    wait_until(lambda: client.get("/api/state").json()["engine"]["needs_reference"] is False)
+
+    client.post("/api/sim/throw", json={"label": "T20"})
+    game = wait_until(lambda: (g := client.get("/api/state").json()["session"]["game"])["event_count"] == 1 and g)
+    dart = game["current_turn"]["darts"][0]
+    assert dart["label"] == "T20"
+    assert dart["source"] == "auto"
+    assert game["players"][0]["score"] == 441
+
+    # correct it to a single 20, then undo it
+    r = client.put(f"/api/game/dart/{dart['event']}", json={"label": "S20"})
+    assert r.json()["session"]["game"]["players"][0]["score"] == 481
+    r = client.post("/api/game/undo")
+    assert r.json()["session"]["game"]["players"][0]["score"] == 501
+
+    # manual input works too
+    r = client.post("/api/game/dart", json={"label": "D20"})
+    assert r.json()["session"]["game"]["players"][0]["score"] == 461
+
+    stats = client.get("/api/stats").json()
+    assert stats["detections"]["total"] >= 1
+    assert stats["detections"]["corrected"] == 1
+
+
+def test_websocket_sends_state(client):
+    with client.websocket_connect("/ws") as ws:
+        msg = ws.receive_json()
+        assert msg["type"] == "state"
+        assert "session" in msg and "engine" in msg
+
+
+def test_calibration_preview_and_errors(client):
+    pts = client.get("/api/sim/calibration/sim-a").json()
+    r = client.post("/api/calibration/sim-a/preview", json=pts)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["rms_px"] < 0.01
+    assert len(body["H"]) == 3
+    r = client.post("/api/calibration/sim-a/preview", json={"image_size": [1280, 720], "points": pts["points"][:3]})
+    assert r.status_code == 400
+    assert "4" in r.json()["detail"]
+
+
+def test_cameras_cannot_be_edited_in_demo(client):
+    r = client.put("/api/cameras", json=[{"id": "a", "url": "http://1.2.3.4"}])
+    assert r.status_code == 400
+
+
+def test_invalid_game_requests(client):
+    assert client.post("/api/game", json={"mode": "golf", "players": ["A"]}).status_code == 400
+    assert client.post("/api/game/dart", json={"label": "T20"}).status_code == 400  # no game yet
+    assert client.post("/api/game", json={"mode": "x01", "players": []}).status_code == 422
+
+
+def test_static_index(client):
+    r = client.get("/")
+    assert r.status_code == 200
+    assert "DartVision" in r.text

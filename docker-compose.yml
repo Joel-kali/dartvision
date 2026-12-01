@@ -1,0 +1,13 @@
+# Without the Umbrel app store: run DartVision directly with Docker on the Pi.
+#   docker compose up -d --build      ->  http://<pi-ip>:8091
+services:
+  dartvision:
+    build: ./server
+    image: dartvision:local
+    restart: unless-stopped
+    ports:
+      - "8091:8000"
+    volumes:
+      - ./data:/data
+    environment:
+      DV_DATA_DIR: /data

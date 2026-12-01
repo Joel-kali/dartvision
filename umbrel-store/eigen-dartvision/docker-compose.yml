@@ -1,0 +1,21 @@
+version: "3.7"
+
+services:
+  app_proxy:
+    environment:
+      # <app-id>_<service>_1
+      APP_HOST: eigen-dartvision_web_1
+      APP_PORT: 8000
+      # The app has no login of its own. With the Umbrel login (default) the scoreboard tablet
+      # needs to be signed in to Umbrel once. Set to "false" to open it without login in your LAN.
+      # PROXY_AUTH_ADD: "false"
+
+  web:
+    image: ghcr.io/joel-kali/dartvision:0.1.0
+    restart: on-failure
+    stop_grace_period: 10s
+    user: "1000:1000"
+    volumes:
+      - ${APP_DATA_DIR}/data:/data
+    environment:
+      DV_DATA_DIR: /data

@@ -1,0 +1,216 @@
+"""Application wiring: storage, cameras, detection engine, game session and live clients."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+from pathlib import Path
+
+import httpx
+import numpy as np
+from fastapi import WebSocket
+
+from . import __version__
+from .board import BoardSpec
+from .calibration import CameraCalibration
+from .cameras import CameraConfig, FrameSource, NetworkCamera
+from .detector import DetectionParams
+from .engine import DetectionEngine
+from .session import GameSession
+from .storage import Storage
+
+log = logging.getLogger("dartvision")
+
+
+class AppContext:
+    def __init__(self, data_dir: Path, simulation: bool | None = None):
+        self.data_dir = data_dir
+        self.storage = Storage(data_dir / "dartvision.db")
+        # explicit argument / env var wins, otherwise the switch in the app
+        self.simulation = bool(self.storage.get("simulation", False)) if simulation is None else simulation
+        self.session = GameSession(self.storage)
+        self.http = httpx.AsyncClient(follow_redirects=True)
+        self.sources: dict[str, FrameSource] = {}
+        self.clients: set[WebSocket] = set()
+        self.sim_world = None  # type: ignore[assignment]
+        self.spec = BoardSpec.from_dict(self.storage.get("board_spec"))
+        self.params = DetectionParams.from_dict(self.storage.get("detection_params"))
+        self.engine = DetectionEngine({}, {}, self.params, self.on_engine_event,
+                                      capture_dir=data_dir / "captures", spec=self.spec)
+        self._status_task: asyncio.Task | None = None
+
+    # ------------------------------------------------------------------ lifecycle
+    async def start(self) -> None:
+        for cid, data in self.storage.calibrations().items():
+            try:
+                self.engine.update_calibration(cid, CameraCalibration.from_dict(data))
+            except Exception:
+                log.exception("invalid calibration for %s ignored", cid)
+        if self.simulation:
+            self._setup_simulation()
+        await self.rebuild_sources()
+        self.engine.start()
+        self._status_task = asyncio.create_task(self._status_loop())
+        log.info("DartVision %s started (simulation=%s, data=%s)", __version__, self.simulation, self.data_dir)
+
+    async def stop(self) -> None:
+        if self._status_task:
+            self._status_task.cancel()
+        await self.engine.stop()
+        for src in self.sources.values():
+            await src.stop()  # type: ignore[attr-defined]
+        await self.http.aclose()
+        self.storage.close()
+
+    def _setup_simulation(self) -> None:
+        from .simcam import SimWorld
+        from .simulation import DEFAULT_SIM_CAMERAS
+
+        if self.sim_world is None:
+            self.sim_world = SimWorld(cameras={f"sim-{k}": v for k, v in DEFAULT_SIM_CAMERAS.items()})
+        existing = self.storage.calibrations()
+        rng = np.random.default_rng(0)
+        for cid in self.sim_world.poses:
+            if cid in existing:
+                continue
+            # pre-calibrate with realistic click noise so the demo is playable right away
+            pts = self.sim_world.calibration_points(cid)
+            for p in pts:
+                p["x"] += float(rng.normal(0, 0.7))
+                p["y"] += float(rng.normal(0, 0.7))
+            cal = CameraCalibration.from_points(cid, self.sim_world.size, pts, self.spec)
+            self.storage.save_calibration(cid, cal.to_dict())
+            self.engine.update_calibration(cid, cal)
+
+    async def set_simulation(self, on: bool) -> None:
+        if on == self.simulation:
+            return
+        self.simulation = on
+        self.storage.set("simulation", on)
+        if on:
+            self._setup_simulation()
+        await self.rebuild_sources()
+        self.engine.request_reference()
+
+    # ------------------------------------------------------------------ cameras
+    def camera_configs(self) -> list[CameraConfig]:
+        if self.simulation:
+            return [CameraConfig(id=cid, name=f"Simulation {cid.upper()}", url="sim://", enabled=True)
+                    for cid in self.sim_world.poses]
+        return [CameraConfig.from_dict(d) for d in self.storage.get("cameras", [])]
+
+    def save_camera_configs(self, cfgs: list[CameraConfig]) -> None:
+        self.storage.set("cameras", [{"id": c.id, "name": c.name, "url": c.url, "stream_url": c.stream_url,
+                                      "enabled": c.enabled} for c in cfgs])
+
+    async def rebuild_sources(self) -> None:
+        for src in self.sources.values():
+            await src.stop()  # type: ignore[attr-defined]
+        self.sources = {}
+        for cfg in self.camera_configs():
+            if not cfg.enabled:
+                continue
+            if self.simulation:
+                from .simcam import SimulatedCamera
+
+                src = SimulatedCamera(self.sim_world, cfg.id, fps=8.0)
+            else:
+                src = NetworkCamera(cfg, self.http)
+            src.start()  # type: ignore[attr-defined]
+            self.sources[cfg.id] = src
+        self.engine.update_sources(self.sources)
+
+    def calibrations(self) -> dict[str, CameraCalibration]:
+        return dict(self.engine.calibrations)
+
+    def set_calibration(self, cid: str, cal: CameraCalibration | None) -> None:
+        if cal is None:
+            self.storage.delete_calibration(cid)
+        else:
+            self.storage.save_calibration(cid, cal.to_dict())
+        self.engine.update_calibration(cid, cal)
+
+    def set_params(self, params: DetectionParams) -> None:
+        self.params = params
+        self.engine.params = params
+        self.storage.set("detection_params", params.to_dict())
+
+    def set_spec(self, spec: BoardSpec) -> None:
+        self.spec = spec
+        self.engine.spec = spec
+        self.storage.set("board_spec", spec.to_dict())
+
+    # ------------------------------------------------------------------ live updates
+    def full_state(self) -> dict:
+        return {
+            "version": __version__,
+            "simulation": self.simulation,
+            "session": self.session.state(),
+            "engine": self.engine.status_dict(),
+            "cameras": [self.camera_status(c) for c in self.camera_configs()],
+        }
+
+    def camera_status(self, cfg: CameraConfig) -> dict:
+        src = self.sources.get(cfg.id)
+        st = src.status() if src else {"id": cfg.id, "connected": False}
+        cal = self.engine.calibrations.get(cfg.id)
+        return {**cfg.to_dict(), **st, "name": cfg.name, "calibrated": cal is not None,
+                "calibration_rms_px": round(cal.rms_px, 2) if cal else None}
+
+    async def broadcast(self, msg: dict) -> None:
+        if not self.clients:
+            return
+        data = json.dumps(msg, default=_json_default)
+        dead = []
+        for ws in list(self.clients):
+            try:
+                await asyncio.wait_for(ws.send_text(data), timeout=2.0)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self.clients.discard(ws)
+
+    async def push_state(self) -> None:
+        await self.broadcast({"type": "state", **self.full_state()})
+
+    async def on_engine_event(self, ev: dict) -> None:
+        kind = ev["type"]
+        if kind == "dart":
+            result = self.session.on_detected_dart(ev)
+            await self.broadcast({"type": "detection", "located": ev["located"], "id": ev["id"], "result": result})
+            await self.push_state()
+        elif kind == "takeout":
+            self.session.on_takeout()
+            await self.broadcast({"type": "takeout"})
+            await self.push_state()
+        elif kind in ("removal", "disturbance", "undetected", "reference"):
+            await self.broadcast({"type": kind, **{k: v for k, v in ev.items() if k != "type"}})
+            await self.push_state()
+        elif kind == "engine":
+            await self.broadcast({"type": "engine", "engine": self.engine.status_dict()})
+
+    async def _status_loop(self) -> None:
+        while True:
+            await asyncio.sleep(2.0)
+            try:
+                await self.broadcast({"type": "engine", "engine": self.engine.status_dict(),
+                                      "cameras": [self.camera_status(c) for c in self.camera_configs()]})
+            except Exception:
+                log.exception("status broadcast failed")
+
+
+def _json_default(o):
+    if isinstance(o, (np.floating, np.integer)):
+        return o.item()
+    if isinstance(o, np.ndarray):
+        return o.tolist()
+    raise TypeError(f"not serialisable: {type(o)}")
+
+
+def context_from_env() -> AppContext:
+    data_dir = Path(os.environ.get("DV_DATA_DIR", "/data" if Path("/data").exists() else "./data")).resolve()
+    env = os.environ.get("DV_SIMULATION", "").lower()
+    simulation = True if env in ("1", "true", "yes", "on") else (False if env in ("0", "false", "no", "off") else None)
+    return AppContext(data_dir, simulation)

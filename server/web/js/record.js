@@ -13,8 +13,8 @@ let busy = false;
 const CONDITIONS = ["Tageslicht", "Kunstlicht", "Abends / dunkel", "Ringlicht an", "Ringlicht aus",
   "Person vor dem Board", "Kamera nachjustiert"];
 const COVERAGE = [
-  ["single", "Single", 30], ["double", "Double", 15], ["triple", "Triple", 15], ["bull", "Bull", 5],
-  ["outer_bull", "25", 5], ["near_wire", "nah am Draht", 15], ["miss", "außerhalb", 3],
+  ["single", "Single", 20], ["double", "Double", 10], ["triple", "Triple", 10], ["bull", "Bull", 3],
+  ["outer_bull", "25", 3], ["near_wire", "nah am Draht", 10], ["miss", "außerhalb", 2],
 ];
 const KIND = { dart: "Dart", takeout: "Darts gezogen", removal: "Dart entfernt", disturbance: "Störung",
   undetected: "Nicht lokalisiert", none: "Keine Änderung" };
@@ -90,7 +90,7 @@ function renderIdle() {
           Kalibrierung und Einstellungen – und was wirklich getroffen wurde. Die Aufnahme lässt sich als eine Datei exportieren;
           mit ihr kann jede Analyse später exakt nachgespielt und die Erkennung gezielt verbessert werden.</p>
         <div class="grid two">
-          <label class="field">Name<input type="text" data-name maxlength="80" placeholder="z. B. Abend-Test Kunstlicht"></label>
+          <label class="field">Name<input type="text" data-name maxlength="80" placeholder="z. B. Test LED 1"></label>
           <label class="field">Bildformat
             <div class="seg" data-format><button data-v="jpg" class="on">JPEG</button><button data-v="png">PNG (verlustfrei)</button></div>
             <span class="small" data-format-hint>≈ 0,5 MB pro Wurf, für Tests ausreichend</span></label>
@@ -103,14 +103,14 @@ function renderIdle() {
           <button class="btn primary big" data-start style="flex:0 1 280px">● Aufnahme starten</button></div>
         <details class="howto"><summary>So läuft ein guter Test</summary>
           <ol>
-            <li>Board leeren, Aufnahme starten, die aktuelle <b>Bedingung</b> wählen (z. B. Kunstlicht).</li>
+            <li>Board leeren, Aufnahme starten. Eine <b>Bedingung</b> ist nur nötig, wenn sich das Licht während des Tests ändert.</li>
             <li>Normal werfen. Nach jedem Wurf das Ergebnis bestätigen (✓) oder korrigieren – am genauesten,
               indem du die <b>Dartspitze im Kamerabild</b> antippst.</li>
             <li>Wird ein Dart gar nicht gemeldet: <b>„Dart nicht erkannt“</b> drücken, solange er noch steckt.</li>
             <li>Meldet die App einen Dart, der nicht da ist: <b>„Kein Dart“</b>.</li>
             <li>Abwechslungsreich werfen: Single, Double, Triple, Bull, Würfe nah am Draht, Darts, die sich verdecken.
               Die Abdeckungs-Anzeige hilft dabei.</li>
-            <li>Licht ändern, Bedingung umstellen, weiterwerfen. 100–150 Darts sind ein guter Test.</li>
+            <li>Rund 60 Darts sind ein guter Test. Feste Runden gibt es nicht; die Abdeckungsziele sind nur eine Orientierung.</li>
             <li>Beenden, exportieren, Datei weitergeben.</li>
           </ol>
           <p class="muted small">Gespeichert werden nur Bilder des Boards, Kalibrierung, Einstellungen und deine Angaben –
@@ -196,7 +196,7 @@ function renderActive() {
         ${tile(s.unconfirmed ?? 0, "noch offen")}
       </div>
       <div class="card">
-        <h3>Bedingung</h3>
+        <h3>Bedingung <span class="muted small">optional, nur bei wechselndem Licht</span></h3>
         <div class="row cond-chips">
           ${CONDITIONS.map((c) => `<button class="point-chip ${r.condition === c ? "active" : ""}" data-cond="${esc(c)}">${esc(c)}</button>`).join("")}
           ${r.condition && !CONDITIONS.includes(r.condition) ? `<button class="point-chip active" data-cond="${esc(r.condition)}">${esc(r.condition)}</button>` : ""}

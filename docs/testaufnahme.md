@@ -22,17 +22,18 @@ Kameras sehen: das Board und, falls jemand gerade davor steht, auch ihn. Alles b
 (`/data/recordings/`), bis du selbst exportierst.
 
 Speicherbedarf: etwa **0,5 MB pro Wurf** im Format JPEG (Standard), etwa 3 MB im Format PNG (verlustfrei, nur nötig,
-wenn kleinste Details untersucht werden sollen). Ein Test mit 150 Darts ergibt rund 80–100 MB. Wird der Speicher
+wenn kleinste Details untersucht werden sollen). Ein Test mit 60 Darts ergibt rund 30–40 MB. Wird der Speicher
 knapp (unter 400 MB frei), beendet DartVision die Aufnahme automatisch.
 
 ## Ablauf
 
 1. **Vorbereiten**: Kameras kalibriert (Tab *Kalibrieren*, Feinjustierung grün), Board leer.
-2. Tab **Aufnahme** → Name vergeben (z. B. „Abend Kunstlicht“), unter *Aufbau / Notizen* kurz den Aufbau beschreiben
+2. Tab **Aufnahme** → Name vergeben (z. B. „Test LED 1“), unter *Aufbau / Notizen* kurz den Aufbau beschreiben
    (Kamerapositionen und Abstand, Lichtquelle, Board-Modell). Haken „Board ist leer – mit frischem Referenzbild
    beginnen“ gesetzt lassen. **Aufnahme starten**. Oben rechts erscheint ein roter **REC**-Hinweis.
-3. **Bedingung wählen** (z. B. *Kunstlicht*). Jede Analyse wird mit der gerade aktiven Bedingung markiert; so sieht die
-   Auswertung später, unter welchen Umständen Fehler passieren.
+3. **Bedingung** (optional): Jede Analyse wird mit der gerade aktiven Bedingung markiert (z. B. *Tageslicht*); so
+   sieht die Auswertung später, unter welchen Umständen Fehler passieren. Nur nötig, wenn sich das Licht während des
+   Tests ändert. Bei gleichbleibendem Licht (z. B. LED-Streifen immer an) einfach leer lassen.
 4. **Werfen.** Nach jedem Wurf erscheint oben die Karte *Letzter Wurf*:
    - **✓ Richtig**: das erkannte Feld stimmt.
    - **Korrigieren**: im Dialog die **Dartspitze im Kamerabild** antippen. Erstes Tippen vergrößert, zweites setzt
@@ -51,15 +52,17 @@ knapp (unter 400 MB frei), beendet DartVision die Aufnahme automatisch.
    - Single, Double, Triple, Bull und 25 – auch Würfe **nah am Draht**;
    - mehrere Darts dicht beieinander (Verdeckung aus Sicht einer Kamera);
    - verschiedene Segmente rund ums Board (vor allem die Bereiche, die eine Kamera nur flach sieht);
-   - Licht wechseln: Tageslicht, Kunstlicht, Abend, Ringlicht an/aus; dabei jeweils die **Bedingung umstellen**;
+   - nur falls das Licht wechselt (Tageslicht, Kunstlicht, Ringlicht an/aus): jeweils die **Bedingung umstellen**;
    - jemand bleibt kurz vor dem Board stehen (Schatten), eine Kamera wird leicht angestoßen.
 8. Etwas Auffälliges passiert (Dart abgeprallt, Licht flackert, Kamera angestoßen)? **+ Notiz**.
 9. **Beenden.** Offene, nicht bestätigte Darts vorher prüfen oder mit *Alle offenen ✓* bestätigen; unbestätigte
    zählen in der Auswertung nicht als richtig.
 10. **Exportieren** und die ZIP-Datei weitergeben.
 
-Richtwert: **100–150 Darts** unter 2–3 Bedingungen. Lieber mehrere kürzere Aufnahmen (eine pro Lichtsituation) als
-eine sehr lange.
+Richtwert: **rund 60 Darts** bei gleichbleibendem Licht (z. B. LED-Streifen immer an), etwa 30–45 Minuten. Die App
+gibt keine Runden vor. Die Abdeckungsziele (20× Single, 10× Double, 10× Triple, 3× Bull, 3× 25, 10× nah am Draht,
+2× außerhalb) sind nur eine Orientierung. Wird bei wechselndem Licht getestet, lieber mehrere kürzere Aufnahmen
+(eine pro Lichtsituation) als eine sehr lange.
 
 ### Während eines Spiels aufnehmen
 

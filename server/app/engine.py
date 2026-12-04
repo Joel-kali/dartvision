@@ -25,7 +25,8 @@ from .board import DEFAULT_SPEC, BoardSpec
 from .calibration import CameraCalibration
 from .cameras import Frame, FrameSource
 from .detector import (DetectionParams, DartObservation, annotate, average_frames, change_mask, classify_change,
-                       find_dart, motion_score, split_new_and_removed)
+                       find_dart, motion_score, planar_shadow_pixels, remove_pixels, shadow_view,
+                       split_new_and_removed)
 from .locate import locate
 
 log = logging.getLogger("dartvision.engine")
@@ -42,6 +43,12 @@ class CamState:
     prev_seq: int = 0
     roi_small: np.ndarray | None = None
     motion: float = 0.0
+    health: dict = field(default_factory=dict)       # image quality of the last empty-board still
+    track_fail: int = 0                              # consecutive failed drift checks
+    track_message: str = ""
+    corrections: int = 0                             # automatic calibration corrections since start
+    baseline_id: str = ""                            # ids of the stills above (for recordings / replay)
+    empty_id: str = ""
 
 
 @dataclass
@@ -64,9 +71,38 @@ class AnalysisRecord:
     located: dict | None = None
     observations: dict = field(default_factory=dict)
     cam_info: dict = field(default_factory=dict)
+    tracking: dict = field(default_factory=dict)
+    # what the analysis started from (recordings need it to replay the analysis later)
+    inputs: dict = field(default_factory=dict)        # cid -> {"image", "baseline", "empty"} still ids
+    darts_before: int = 0
+    calibrations: dict = field(default_factory=dict)  # cid -> CameraCalibration used
+    analysis_ms: float = 0.0
 
 
 EventCallback = Callable[[dict], Awaitable[None]]
+
+
+def image_health(img: np.ndarray, roi: np.ndarray | None = None) -> dict:
+    """Simple image quality numbers of an empty-board still (shown in the camera view)."""
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+    sel = roi > 0 if roi is not None and roi.shape == gray.shape else np.ones(gray.shape, bool)
+    if not sel.any():
+        sel = np.ones(gray.shape, bool)
+    vals = gray[sel]
+    lap = cv2.Laplacian(gray, cv2.CV_32F, ksize=3)
+    sharp = float(np.percentile(np.abs(lap[sel]), 99))
+    warnings = []
+    brightness = float(vals.mean())
+    clipped = float(np.mean(vals >= 250))
+    dark = float(np.mean(vals <= 8))
+    if brightness < 50:
+        warnings.append("Bild sehr dunkel – mehr Licht oder Belichtung erhöhen")
+    if clipped > 0.02:
+        warnings.append("Teile des Boards überbelichtet – Belichtung reduzieren")
+    if sharp < 30:
+        warnings.append("Bild unscharf – Objektiv scharf stellen")
+    return {"brightness": round(brightness, 1), "clipped": round(clipped, 4), "dark": round(dark, 4),
+            "sharpness": round(sharp, 1), "warnings": warnings, "ts": time.time()}
 
 
 class DetectionEngine:
@@ -88,11 +124,17 @@ class DetectionEngine:
         self._task: asyncio.Task | None = None
         self._reference_ts = 0.0
         self._force_reference = False
+        self._force_analysis = False
         self._lock = asyncio.Lock()
         self._disturbance_streak = 0
         self._init_pending = False
         self._started_at = time.monotonic()
         self.history: list[AnalysisRecord] = []
+        self.tracking_enabled = True
+        # synchronous observers of every reference / analysis (e.g. the recorder); called on the event loop,
+        # must not block. They receive the still images, which are never modified in place.
+        self.observers: list[Callable[[dict], None]] = []
+        self._reference_reason = "start"
 
     # ------------------------------------------------------------------ configuration
     def update_sources(self, sources: dict[str, FrameSource]) -> None:
@@ -133,11 +175,17 @@ class DetectionEngine:
         self.paused = paused
         self.status.state = "paused" if paused else "waiting"
 
-    def request_reference(self) -> None:
+    def request_reference(self, reason: str = "manual") -> None:
         """Next still image is taken as the empty board (user confirmed the board is empty)."""
         self._force_reference = True
+        self._reference_reason = reason
         self._last_motion = time.monotonic()
         self.status.state = "motion"
+
+    def request_analysis(self) -> None:
+        """Analyse the current stills as soon as the board is still, even without detected motion
+        (e.g. the user says a dart was not detected)."""
+        self._force_analysis = True
 
     # ------------------------------------------------------------------ main loop
     async def _loop(self) -> None:
@@ -184,6 +232,7 @@ class DetectionEngine:
                 waiting_for_others = len(active) < len(self.sources) and now - self._started_at < 5.0
                 if not waiting_for_others:
                     self._force_reference = True
+                    self._reference_reason = "start"
             else:
                 self._init_pending = True           # a camera (re)connected later: initialise only that one
         if moved:
@@ -192,9 +241,10 @@ class DetectionEngine:
                 self.status.state = "motion"
                 await self._emit({"type": "engine", "state": "motion"})
             return
-        if self.status.state == "motion" or self._force_reference or self._init_pending:
+        if self.status.state == "motion" or self._force_reference or self._init_pending or self._force_analysis:
             if (now - self._last_motion) * 1000 >= self.params.settle_ms:
                 self._init_pending = False
+                self._force_analysis = False
                 self.status.state = "analysing"
                 async with self._lock:
                     await self._analyse(active)
@@ -232,10 +282,16 @@ class DetectionEngine:
             return
         if self._force_reference:
             self._force_reference = False
-            for cid, img in stills.items():
-                self.cams[cid].baseline = img
-                self.cams[cid].empty_ref = img
-            self._reference_ts = time.time()
+            ref_id = "ref-" + time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
+            ids = {cid: f"{ref_id}_{cid}" for cid in stills}
+            calibs = {cid: self.calibrations[cid] for cid in stills if cid in self.calibrations}
+            darts_before = self.status.darts_on_board
+            tracked = await asyncio.to_thread(self.set_reference_sync, stills, ids)
+            self._notify({"type": "reference", "id": ref_id, "ts": time.time(), "reason": self._reference_reason,
+                          "stills": stills, "ids": ids, "calibrations": calibs, "darts_before": darts_before,
+                          "tracking": tracked})
+            if tracked:
+                await self._emit({"type": "tracking", "cameras": tracked})
             self.status.darts_on_board = 0
             self.status.needs_reference = False
             self.status.last_event = "reference"
@@ -244,9 +300,11 @@ class DetectionEngine:
         record = await asyncio.to_thread(self._analyse_sync, stills)
         self.status.analyses += 1
         self.status.last_analysis_ms = (time.perf_counter() - t0) * 1000
+        record.analysis_ms = self.status.last_analysis_ms
         self.status.last_event = record.kind
         self.history.append(record)
         self.history = self.history[-self.keep_captures:]
+        self._notify({"type": "analysis", "record": record, "stills": stills})
         if record.kind == "dart":
             self.status.darts_on_board += 1
             await self._emit({"type": "dart", "id": record.id, "located": record.located,
@@ -261,13 +319,90 @@ class DetectionEngine:
             await self._emit({"type": "disturbance", "id": record.id, "info": record.cam_info})
         elif record.kind == "undetected":
             await self._emit({"type": "undetected", "id": record.id, "info": record.cam_info})
+        if record.tracking:
+            await self._emit({"type": "tracking", "cameras": record.tracking})
 
-    def _analyse_sync(self, stills: dict[str, np.ndarray]) -> AnalysisRecord:
+    def _notify(self, ev: dict) -> None:
+        for fn in list(self.observers):
+            try:
+                fn(ev)
+            except Exception:
+                log.exception("engine observer failed")
+
+    def set_reference_sync(self, stills: dict[str, np.ndarray], ids: dict[str, str] | None = None) -> dict:
+        """Take the current stills as the empty board; check image quality and follow camera movements."""
+        for cid, img in stills.items():
+            st = self.cams[cid]
+            st.baseline = img
+            st.empty_ref = img
+            st.baseline_id = st.empty_id = (ids or {}).get(cid, "")
+        self._reference_ts = time.time()
+        return self.check_empty_board(stills)
+
+    # ------------------------------------------------------------------ empty board: health + drift tracking
+    def check_empty_board(self, stills: dict[str, np.ndarray]) -> dict:
+        """Run on images of the empty board. Returns {cid: tracking info} for corrected calibrations."""
+        out = {}
+        for cid, img in stills.items():
+            calib = self.calibrations.get(cid)
+            if calib is None or cid not in self.cams:
+                continue
+            st = self.cams[cid]
+            st.health = image_health(img, calib.roi_mask((img.shape[1], img.shape[0])))
+            if self.tracking_enabled and self.params.auto_tracking:
+                info = self._track(cid, calib, img)
+                if info:
+                    out[cid] = info
+        return out
+
+    def _track(self, cid: str, calib: CameraCalibration, img: np.ndarray) -> dict | None:
+        from .autocal import refine_calibration
+
+        st = self.cams[cid]
+        try:
+            res = refine_calibration(calib, img, self.spec, estimate_distortion=False, search_px=16.0,
+                                     max_shift_px=40.0, max_click_rms_px=80.0)
+        except Exception:
+            log.exception("drift tracking failed for %s", cid)
+            return None
+        st.health["edge_points"] = res.edge_points
+        st.health["edge_rms_px"] = round(res.rms_px, 2) if res.rms_px == res.rms_px else None
+        if not res.accepted:
+            st.track_fail += 1
+            st.track_message = res.message
+            return None
+        st.track_fail = 0
+        st.track_message = ""
+        if res.shift_px < 0.3 and res.max_shift_px < 0.8:
+            return None                                   # nothing moved
+        new = res.calibration
+        new.refine = calib.refine
+        st.corrections += 1
+        prev_total = (calib.tracking or {}).get("total_px", 0.0)
+        new.tracking = {"ts": time.time(), "shift_px": round(res.shift_px, 2), "max_shift_px": round(res.max_shift_px, 2),
+                        "edge_points": res.edge_points, "rms_px": round(res.rms_px, 2),
+                        "count": int((calib.tracking or {}).get("count", 0)) + 1,
+                        "total_px": round(prev_total + res.shift_px, 2)}
+        self.update_calibration(cid, new)
+        log.info("camera %s moved by %.1f px (max %.1f): calibration corrected", cid, res.shift_px, res.max_shift_px)
+        return {"shift_px": new.tracking["shift_px"], "max_shift_px": new.tracking["max_shift_px"],
+                "calibration": new.to_dict()}
+
+    def _analyse_sync(self, stills: dict[str, np.ndarray], ids: dict[str, str] | None = None) -> AnalysisRecord:
         p = self.params
         rec = AnalysisRecord(id=time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4], ts=time.time(), kind="none")
+        ids = ids or {cid: f"{rec.id}_{cid}" for cid in stills}
+        rec.darts_before = self.status.darts_on_board
+        for cid in stills:
+            st = self.cams[cid]
+            rec.inputs[cid] = {"image": ids[cid], "baseline": st.baseline_id if st.baseline is not None else "",
+                               "empty": st.empty_id if st.empty_ref is not None else ""}
+            if cid in self.calibrations:
+                rec.calibrations[cid] = self.calibrations[cid]
         empty_votes, change_votes, removal_votes = 0, 0, 0
         observations: list[tuple[DartObservation, CameraCalibration, tuple[int, int]]] = []
         debug: dict[str, tuple] = {}
+        pending: dict[str, dict] = {}
         for cid, img in stills.items():
             st = self.cams[cid]
             calib = self.calibrations[cid]
@@ -276,6 +411,7 @@ class DetectionEngine:
             if st.baseline is None or st.baseline.shape != img.shape:
                 st.baseline = img
                 st.empty_ref = img
+                st.baseline_id = st.empty_id = ids[cid]
                 continue
             cm_base = change_mask(st.baseline, img, roi, p)
             cm_empty = change_mask(st.empty_ref, img, roi, p) if st.empty_ref is not None else cm_base
@@ -289,15 +425,31 @@ class DetectionEngine:
                 continue
             change_votes += 1
             new, removed = split_new_and_removed(cm_base, cm_empty)
+            pending[cid] = {"img": img, "calib": calib, "size": size, "roi": roi, "cm_base": cm_base,
+                            "new": new, "removed": removed, "info": info}
+
+        # shadows of the new dart: on the board surface, so they line up between the cameras
+        if p.shadow_suppression and len(pending) >= 2:
+            views = {cid: shadow_view(cid, d["calib"], self.cams[cid].baseline, d["img"], d["cm_base"], d["roi"],
+                                      p.normalize_light) for cid, d in pending.items()}
+            for cid, d in pending.items():
+                drop = planar_shadow_pixels(views[cid], [v for k, v in views.items() if k != cid])
+                drop &= d["new"].mask > 0
+                if drop.any():
+                    d["info"]["shadow_px"] = int(np.count_nonzero(drop))
+                    d["new"] = remove_pixels(d["new"], drop)
+
+        for cid, d in pending.items():
+            new, removed, info, calib, img = d["new"], d["removed"], d["info"], d["calib"], d["img"]
             obs = find_dart(new, calib, p, cid)
             info["new_px"] = int(np.count_nonzero(new.mask))
             info["removed_px"] = int(np.count_nonzero(removed.mask))
             if obs is not None:
-                observations.append((obs, calib, size))
+                observations.append((obs, calib, d["size"]))
                 rec.observations[cid] = obs.to_dict()
             elif info["removed_px"] > max(200, 2 * info["new_px"]):
                 removal_votes += 1
-            debug[cid] = (img, new if obs is not None else cm_base, obs, calib)
+            debug[cid] = (img, new if obs is not None else d["cm_base"], obs, calib)
 
         n = len(stills)
         if self.status.darts_on_board > 0 and empty_votes == n and n > 0:
@@ -322,10 +474,13 @@ class DetectionEngine:
         if rec.kind != "disturbance" or self._disturbance_streak >= 2:
             for cid, img in stills.items():
                 self.cams[cid].baseline = img
+                self.cams[cid].baseline_id = ids[cid]
                 if rec.kind == "takeout" or (empty_votes == n and self.status.darts_on_board == 0):
                     self.cams[cid].empty_ref = img
+                    self.cams[cid].empty_id = ids[cid]
         if rec.kind == "takeout":
             self._reference_ts = time.time()
+            rec.tracking = self.check_empty_board(stills)
 
         self._save_debug(rec, debug)
         return rec
@@ -364,7 +519,9 @@ class DetectionEngine:
             "needs_reference": s.needs_reference, "paused": self.paused,
             "reference_age_s": round(time.time() - self._reference_ts, 0) if self._reference_ts else None,
             "cameras": {cid: {"motion": round(st.motion, 4), "calibrated": cid in self.calibrations,
-                              "has_reference": st.empty_ref is not None} for cid, st in self.cams.items()},
+                              "has_reference": st.empty_ref is not None, "health": st.health,
+                              "calibration_warning": st.track_message if st.track_fail >= 2 else "",
+                              "corrections": st.corrections} for cid, st in self.cams.items()},
         }
 
     async def _emit(self, ev: dict) -> None:

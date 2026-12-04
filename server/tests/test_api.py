@@ -94,3 +94,21 @@ def test_static_index(client):
     r = client.get("/")
     assert r.status_code == 200
     assert "DartVision" in r.text
+
+
+def test_calibration_save_runs_auto_refinement(client):
+    wait_until(lambda: all(c["connected"] for c in client.get("/api/state").json()["cameras"]))
+    cal = client.get("/api/sim/calibration/sim-a").json()
+    # clumsy clicks: the automatic refinement on the board edges must clean them up
+    pts = [{**p, "x": p["x"] + 2.5, "y": p["y"] - 2.0} for p in cal["points"]]
+    r = client.put("/api/calibration/sim-a", json={"image_size": cal["image_size"], "points": pts})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["refine_result"]["accepted"], body["refine_result"]
+    assert body["refine"]["edge_points"] > 200
+    cams = {c["id"]: c for c in client.get("/api/cameras").json()}
+    assert cams["sim-a"]["auto_refined"] is True
+
+    r = client.post("/api/calibration/sim-a/refine")
+    assert r.status_code == 200 and r.json()["refine_result"]["accepted"]
+    assert client.post("/api/calibration/nope/refine").status_code == 404

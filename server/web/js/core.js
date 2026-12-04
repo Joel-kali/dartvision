@@ -53,6 +53,10 @@ export function connect() {
       } else if (msg.type === "engine" && store.state) {
         store.state.engine = msg.engine;
         if (msg.cameras) store.state.cameras = msg.cameras;
+        if ("recording" in msg) store.state.recording = msg.recording;
+        notify();
+      } else if (msg.type === "recording" && store.state) {
+        store.state.recording = msg.recording;
         notify();
       }
       for (const fn of eventHandlers.get(msg.type) ?? []) fn(msg);

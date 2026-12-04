@@ -73,6 +73,58 @@ def point_line_distance(l: np.ndarray, p) -> float:
     return float(l[0] * p[0] + l[1] * p[1] + l[2])
 
 
+# --------------------------------------------------------------------------- lens distortion
+# Radial distortion in the OpenCV convention (k1, k2): for normalised undistorted coordinates
+# x_n = (u - cx) / f the lens maps them to x_d = x_n * (1 + k1 r^2 + k2 r^4). Barrel distortion of
+# typical wide angle OV5640 lenses has k1 < 0.
+
+def intrinsics(focal: float, image_size: tuple[int, int]) -> np.ndarray:
+    w, h = image_size
+    return np.array([[focal, 0.0, w / 2.0], [0.0, focal, h / 2.0], [0.0, 0.0, 1.0]])
+
+
+def has_distortion(dist) -> bool:
+    return dist is not None and any(abs(float(v)) > 1e-9 for v in dist)
+
+
+def distort_points(pts, K: np.ndarray, dist) -> np.ndarray:
+    """Undistorted pixel coordinates -> distorted (as seen by the real lens)."""
+    arr = np.asarray(pts, dtype=np.float64)
+    if not has_distortion(dist):
+        return arr.copy()
+    single = arr.ndim == 1
+    a = np.atleast_2d(arr)
+    fx, fy, cx, cy = K[0, 0], K[1, 1], K[0, 2], K[1, 2]
+    x = (a[:, 0] - cx) / fx
+    y = (a[:, 1] - cy) / fy
+    r2 = x * x + y * y
+    k1, k2 = float(dist[0]), float(dist[1]) if len(dist) > 1 else 0.0
+    s = 1.0 + k1 * r2 + k2 * r2 * r2
+    out = np.column_stack([x * s * fx + cx, y * s * fy + cy])
+    return out[0] if single else out
+
+
+def undistort_points(pts, K: np.ndarray, dist, iterations: int = 12) -> np.ndarray:
+    """Distorted pixel coordinates -> undistorted (pinhole) pixel coordinates (fixed point iteration)."""
+    arr = np.asarray(pts, dtype=np.float64)
+    if not has_distortion(dist):
+        return arr.copy()
+    single = arr.ndim == 1
+    a = np.atleast_2d(arr)
+    fx, fy, cx, cy = K[0, 0], K[1, 1], K[0, 2], K[1, 2]
+    xd = (a[:, 0] - cx) / fx
+    yd = (a[:, 1] - cy) / fy
+    k1, k2 = float(dist[0]), float(dist[1]) if len(dist) > 1 else 0.0
+    x, y = xd.copy(), yd.copy()
+    for _ in range(iterations):
+        r2 = x * x + y * y
+        s = 1.0 + k1 * r2 + k2 * r2 * r2
+        s = np.where(np.abs(s) < 0.2, 0.2, s)
+        x, y = xd / s, yd / s
+    out = np.column_stack([x * fx + cx, y * fy + cy])
+    return out[0] if single else out
+
+
 # --------------------------------------------------------------------------- homography fit
 
 @dataclass
@@ -221,7 +273,7 @@ def z_direction_in_image(pose: CameraPose, H: np.ndarray, p_img, step_mm: float 
 
 
 def board_region_polygon(pose: CameraPose, image_size: tuple[int, int], radius_mm: float = 185.0,
-                         max_height_mm: float = 170.0, n: int = 72) -> np.ndarray:
+                         max_height_mm: float = 170.0, n: int = 72, dist=None) -> np.ndarray:
     """Image polygon (convex hull) that can contain any dart stuck in the board."""
     import cv2
 
@@ -236,7 +288,10 @@ def board_region_polygon(pose: CameraPose, image_size: tuple[int, int], radius_m
         w, h = image_size
         return np.array([[0, 0], [w - 1, 0], [w - 1, h - 1], [0, h - 1]], dtype=np.int32)
     w, h = image_size
-    arr = np.clip(np.array(pts), [-w, -h], [2 * w, 2 * h]).astype(np.float32)
+    arr = np.clip(np.array(pts), [-w, -h], [2 * w, 2 * h])
+    if has_distortion(dist):
+        arr = np.clip(distort_points(arr, pose.K, dist), [-w, -h], [2 * w, 2 * h])
+    arr = arr.astype(np.float32)
     hull = cv2.convexHull(arr).reshape(-1, 2)
     return hull.astype(np.int32)
 

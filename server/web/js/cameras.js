@@ -68,11 +68,21 @@ function updateStats(state) {
     const dl = root.querySelector(`[data-cam="${CSS.escape(c.id)}"] [data-stats]`);
     if (!dl) continue;
     const motion = state.engine?.cameras?.[c.id]?.motion;
+    const h = c.health || {};
+    const num = (v, d = 1) => (v === null || v === undefined ? "–" : Number(v).toFixed(d).replace(".", ","));
+    const calib = !c.calibrated ? "–"
+      : c.auto_refined ? `auto-feinjustiert · ${num(c.edge_rms_px, 2)} px${c.distortion_k1 ? ` · Verzeichnung k1 ${num(c.distortion_k1, 3)}` : ""}`
+      : `${num(c.calibration_rms_px, 2)} px (nur Klickpunkte)`;
+    const warns = [...(h.warnings || []), ...(c.calibration_warning ? [`Kalibrierung prüfen: ${c.calibration_warning}`] : [])];
     dl.innerHTML = `
       <dt>Adresse</dt><dd>${esc(c.url)}</dd>
       <dt>Auflösung</dt><dd>${c.resolution ? c.resolution.join(" × ") : "–"}</dd>
       <dt>Bildrate</dt><dd>${c.fps ?? 0} fps ${c.kbps ? `· ${Math.round(c.kbps)} kB/s` : ""}</dd>
       <dt>Bewegung</dt><dd>${motion !== undefined ? (motion * 100).toFixed(2) + " %" : "–"}</dd>
+      <dt>Kalibrierung</dt><dd>${calib}</dd>
+      ${c.tracking ? `<dt>Nachgeführt</dt><dd>${c.tracking.count}× · zuletzt ${num(c.tracking.shift_px)} px</dd>` : ""}
+      ${h.brightness !== undefined ? `<dt>Bildqualität</dt><dd>Helligkeit ${Math.round(h.brightness)} · Schärfe ${Math.round(h.sharpness)}${h.edge_points ? ` · ${h.edge_points} Board-Kanten` : ""}</dd>` : ""}
+      ${warns.map((w) => `<dt></dt><dd class="small" style="color:var(--amber)">⚠ ${esc(w)}</dd>`).join("")}
       ${c.last_error ? `<dt>Fehler</dt><dd style="color:var(--red)">${esc(c.last_error)}</dd>` : ""}`;
   }
 }

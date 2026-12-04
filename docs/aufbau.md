@@ -5,7 +5,7 @@
 | Teil | Empfehlung | Hinweis |
 |---|---|---|
 | 2× Kamera | **Freenove ESP32-S3-WROOM CAM** mit **OV5640** (oder XIAO ESP32S3 Sense mit OV5640-Modul) | Wichtig: ESP32-**S3** mit **8 MB PSRAM**. OV2640 geht auch, ist aber deutlich unschärfer. |
-| Weitwinkel-Objektiv | OV5640 mit ca. 66–80° Bildwinkel (meist Standard) | Fischaugen (160°) vermeiden: Die starke Verzeichnung wird nicht korrigiert. |
+| Weitwinkel-Objektiv | OV5640 mit ca. 66–120° Bildwinkel | Die Linsenverzeichnung wird seit 0.2 automatisch bestimmt und korrigiert. Echte Fischaugen (160°) trotzdem meiden: Am Bildrand wird das Board zu klein. |
 | Licht | LED-Ring um die Scheibe (z. B. 3×120°-Segmente, neutralweiß) | **Das Wichtigste für zuverlässige Erkennung.** Kein flackerndes Licht und kein Tageslicht, das direkt auf die Scheibe fällt. |
 | Stromversorgung | 5-V-USB-Netzteil (≥ 1 A pro Kamera) oder ein Netzteil mit Verteiler | Lange, dünne USB-Kabel verursachen Spannungsabfall und damit Neustarts. |
 | Halterung | 3D-Druck oder Alu-Winkel am LED-Ring bzw. Surround | Die Kameras dürfen sich beim Treffer nicht bewegen. |
@@ -82,6 +82,10 @@ docker compose up -d --build        # → http://umbrel.local:8091
 3. **Kalibrieren**: Für jede Kamera die angezeigten Punkte antippen (Außenkante Doppelring an den Drähten 20|1, 6|10, 3|19, 11|14
    und gern 2–3 weitere). Beim Ziehen eines Punkts erscheint eine Lupe. Das grüne Gitter muss danach genau auf der Scheibe liegen.
    Werte unter 1,5 px mittlerer Abweichung sind gut.
+   Beim **Speichern** richtet DartVision das Board-Modell automatisch an hunderten Ring- und Segmentkanten aus
+   (*Auto-Feinjustierung*). Das gleicht ungenaue Klicks aus und bestimmt die Linsenverzeichnung. Board dafür leer lassen
+   und gut ausleuchten. Unter dem Bild erscheint z. B. „✓ Auto-Feinjustierung: 740 Kantenpunkte, 0,6 px, Verzeichnung k1=-0,28“.
+   Später lässt sich das mit **Feinjustieren** jederzeit wiederholen.
 4. Board leer lassen. Nach dem Speichern wird automatisch ein **Referenzbild** aufgenommen.
 5. Spiel starten und werfen.
 
@@ -91,6 +95,12 @@ docker compose up -d --build        # → http://umbrel.local:8091
 * Nach 3 Darts (oder einem Bust) erscheint *Darts ziehen*. Sobald das Board wieder leer ist, ist der nächste Spieler dran.
   Ist ein Dart danebengegangen, einfach ziehen: Fehlende Darts zählen als Miss.
 * Falsch erkannt? Den Dart antippen und korrigieren. Gelb umrandete Darts haben eine niedrige Sicherheit (z. B. knapp am Draht).
+* Jedes Mal, wenn das Board leer ist (Referenzbild, Darts gezogen), prüft DartVision die Lage der Board-Kanten in jedem
+  Kamerabild. Hat sich eine Kamera leicht bewegt (Stoß, Wärme), wird die Kalibrierung **automatisch nachgeführt**.
+  Im Tab *Kameras* steht dann „Nachgeführt 2× · zuletzt 3,1 px“. Größere Sprünge melden sich mit einem Hinweis.
+* Helligkeitsänderungen (Belichtung, Tageslicht, gedimmtes Licht) und Schatten der Darts werden herausgerechnet.
+  Schatten erkennt DartVision daran, dass sie auf der Board-Oberfläche liegen und damit in beiden Kameras an derselben
+  Board-Stelle erscheinen. Dafür sind zwei kalibrierte Kameras nötig.
 * Die Korrekturen fließen in die Trefferquote im Tab *Statistik* ein. Dort zeigt *Letzte Analysen* für jeden Wurf,
   was die Kameras gesehen haben (hilfreich bei der Fehlersuche).
 
@@ -101,6 +111,9 @@ docker compose up -d --build        # → http://umbrel.local:8091
 | Kamera *offline* | IP prüfen, `http://<ip>/` im Browser öffnen. Es darf nur **ein** Programm den Stream (Port 81) lesen. |
 | Ständig „Bewegung…“ | Belichtung fixieren, flackerndes Licht vermeiden, *Bewegungsschwelle* in den Einstellungen erhöhen. |
 | Darts werden nicht erkannt | *Statistik → Letzte Analysen* ansehen: Ist der Dart magenta markiert? Wenn nicht, *Mindest-Bildunterschied* senken. |
-| Treffer systematisch verschoben | Neu kalibrieren, dabei weitere Punkte verwenden. Prüfen, ob sich eine Kamera bewegt hat. |
-| Gezogene Darts werden nicht erkannt | *Einstellungen → Referenzbild neu aufnehmen* (bei leerem Board), z. B. nach einer Lichtänderung. |
+| Treffer systematisch verschoben | *Kalibrieren → Feinjustieren* bei leerem Board. Hilft das nicht (Hinweis „Kalibrierung prüfen“ im Tab *Kameras*), hat sich die Kamera zu stark bewegt: Punkte neu setzen. |
+| Auto-Feinjustierung wird nicht übernommen | Mehr Licht, Objektiv scharf stellen, Darts aus dem Board nehmen. Im Tab *Kameras* zeigt *Bildqualität*, wie viele Board-Kanten gefunden werden (gut: mehrere Hundert). |
+| Hinweise zu Bildqualität (dunkel, überbelichtet, unscharf) | Erscheinen im Tab *Kameras*, geprüft bei jedem leeren Board. Licht bzw. Belichtung anpassen oder Objektiv scharf stellen. |
+| Gezogene Darts werden nicht erkannt | *Einstellungen → Referenzbild neu aufnehmen* (bei leerem Board), z. B. nach einer sehr starken Lichtänderung. |
 | Bild gespiegelt | In den Bildeinstellungen *Horizontal spiegeln* umschalten, danach neu kalibrieren. |
+| Erkennung bleibt unzuverlässig | Eine **Testaufnahme** machen (Tab *Aufnahme*, Anleitung: [testaufnahme.md](testaufnahme.md)) und die exportierte Datei weitergeben: Damit lässt sich jeder Fehler am Rechner exakt nachstellen. |

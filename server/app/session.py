@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Callable
 
 from .board import Hit
 from .games import Game, GameOver, create_game, load_game
@@ -19,6 +20,8 @@ class GameSession:
         self.awaiting_takeout = False
         self.last_detection: dict | None = None
         self.notice: str = ""
+        # informed about the truth the player enters: (detection id or None for a typed-in dart, label)
+        self.truth_hook: Callable[[str | None, str], None] | None = None
         self._restore()
 
     # ------------------------------------------------------------------ persistence
@@ -120,7 +123,15 @@ class GameSession:
             raise ValueError("Spiel ist beendet")
         self._after_turn_change(status)
         self._save()
+        self._truth(None, hit.label)
         return status
+
+    def _truth(self, detection_id: str | None, label: str) -> None:
+        if self.truth_hook is not None:
+            try:
+                self.truth_hook(detection_id, label)
+            except Exception:
+                log.exception("truth hook failed")
 
     def correct(self, event_index: int, hit: Hit) -> None:
         g = self._require_game()
@@ -129,6 +140,7 @@ class GameSession:
         det_id = (ev or {}).get("meta", {}).get("detection_id")
         if det_id:
             self.storage.mark_corrected(det_id, hit.label)
+            self._truth(det_id, hit.label)
         last = g.last_turn()
         self.awaiting_takeout = bool(last and last.closed and self.awaiting_takeout)
         self._save()

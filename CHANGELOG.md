@@ -17,6 +17,15 @@
 - Neue Schalter unter *Einstellungen → Erkennung*: Lichtausgleich, Schatten ignorieren, Kameras automatisch nachführen.
 - `tools/benchmark.py`: Genauigkeits-Benchmark unter realistischen Störungen; der Simulator rendert dafür
   Linsenverzeichnung, Schatten, Unschärfe, JPEG-Artefakte, Lichtverläufe und verschobene Kameras.
+- **Testaufnahme** (neuer Tab *Aufnahme*): zeichnet bei echten Würfen alle analysierten Standbilder, Referenzbilder,
+  Kalibrierungen und Einstellungen auf, zusammen mit der Wahrheit: bestätigen, korrigieren (Dartspitze im zoombaren
+  Kamerabild antippen → exakte Position in mm), „Dart nicht erkannt“ (analysiert sofort neu und hält die Bilder fest),
+  „Kein Dart“. Dazu Bedingungen (Licht …), Notizen, Live-Trefferquote und Abdeckung (Single/Double/Triple/Bull, nah am
+  Draht). Export als eine ZIP-Datei; läuft auch während eines Spiels, übersteht Neustarts, stoppt bei knappem Speicher.
+  Anleitung: [docs/testaufnahme.md](docs/testaufnahme.md).
+- `tools/replay.py`: spielt jede Analyse einer Aufnahme mit ihren Originaldaten durch die aktuelle Erkennung und
+  vergleicht mit der Wahrheit (pro Bedingung, besser/schlechter, Fehlerbilder, JSON). `tools/benchmark.py --record`
+  erzeugt synthetische Aufnahmen mit exakter Wahrheit.
 
 ### Verbessert
 - Die dünne Stahlspitze wurde bei der Trennung „neu/entfernt“ weg-erodiert; die Spitze lag dadurch systematisch

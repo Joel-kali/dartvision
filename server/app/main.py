@@ -89,6 +89,39 @@ class Toggle(BaseModel):
     on: bool
 
 
+class RecordingIn(BaseModel):
+    name: str = ""
+    notes: str = ""
+    image_format: str = "jpg"     # jpg (q95) or png (lossless, ~5x larger)
+    new_reference: bool = True    # board is empty: take a fresh reference at the start
+
+
+class TruthIn(BaseModel):
+    event_id: str
+    dart: bool = True             # False: there was no dart (false alarm)
+    label: str | None = None      # what was really hit; None = the detected field is right
+    x: float | None = None        # exact position in board mm (optional)
+    y: float | None = None
+
+
+class MissedIn(BaseModel):
+    label: str
+    x: float | None = None
+    y: float | None = None
+    event_id: str | None = None   # default: the latest analysis
+
+
+class TextIn(BaseModel):
+    text: str = ""
+
+
+class LocateIn(BaseModel):
+    event_id: str
+    cam: str
+    x: float                      # pixel in the full camera image
+    y: float
+
+
 class SimThrow(BaseModel):
     x: float | None = None
     y: float | None = None
@@ -341,7 +374,7 @@ async def cal_save(cid: str, body: CalibrationIn):
     if body.refine and cid in ctx.sources:
         cal, refine = await ctx.auto_refine(cal)
     ctx.set_calibration(cid, cal)
-    ctx.engine.request_reference()
+    ctx.engine.request_reference("calibration")
     await ctx.push_state()
     return {**cal.to_dict(), "refine_result": refine}
 
@@ -358,7 +391,7 @@ async def cal_refine(cid: str):
     if refine and refine.get("accepted"):
         new.tracking = None
         ctx.set_calibration(cid, new)
-        ctx.engine.request_reference()
+        ctx.engine.request_reference("calibration")
         await ctx.push_state()
     return {**new.to_dict(), "refine_result": refine}
 
@@ -432,6 +465,150 @@ async def capture_file(name: str):
     if not p.is_file():
         raise HTTPException(404)
     return FileResponse(p, media_type="image/jpeg")
+
+
+# =========================================================================== test recordings
+
+def _rec_call(fn, *args, **kwargs):
+    from .recorder import RecordingError
+
+    try:
+        return fn(*args, **kwargs)
+    except RecordingError as e:
+        raise HTTPException(400, str(e))
+    except FileNotFoundError:
+        raise HTTPException(404, "Aufnahme nicht gefunden")
+
+
+def _label(label: str | None) -> str | None:
+    return Hit.parse(label).label if label else None
+
+
+@app.get("/api/recordings")
+async def recordings_list():
+    return {"active": ctx.recorder.status(), "recordings": await asyncio.to_thread(ctx.recorder.list)}
+
+
+@app.post("/api/recordings")
+async def recording_start(body: RecordingIn):
+    from .recorder import RecordingError
+
+    try:
+        status = await ctx.start_recording(body.name, body.notes, body.image_format, body.new_reference)
+    except RecordingError as e:
+        raise HTTPException(400, str(e))
+    return status
+
+
+@app.post("/api/recordings/current/stop")
+async def recording_stop():
+    from .recorder import RecordingError
+
+    try:
+        return await ctx.stop_recording()
+    except RecordingError as e:
+        raise HTTPException(400, str(e))
+
+
+async def _rec_changed(result=None):
+    await ctx.broadcast({"type": "recording", "recording": ctx.recorder.status()})
+    return {"ok": True, "entry": result, "recording": ctx.recorder.status()}
+
+
+@app.post("/api/recordings/current/truth")
+async def recording_truth(body: TruthIn):
+    e = _rec_call(ctx.recorder.add_truth, body.event_id, body.dart, _label(body.label), body.x, body.y)
+    return await _rec_changed(e)
+
+
+@app.post("/api/recordings/current/confirm-all")
+async def recording_confirm_all():
+    """All detected darts without an answer so far were right."""
+    rec = ctx.recorder
+    s = _rec_call(rec._require)
+    answered = {e.get("event") for e in s.events if e.get("type") == "truth"}
+    ids = [e["id"] for e in s.events if e.get("type") == "analysis" and e.get("kind") == "dart"
+           and e["id"] not in answered]
+    for eid in ids:
+        rec.add_truth(eid, True, None, source="confirm_all")
+    return await _rec_changed({"confirmed": len(ids)})
+
+
+@app.post("/api/recordings/current/missed")
+async def recording_missed(body: MissedIn):
+    e = _rec_call(ctx.recorder.add_missed, _label(body.label), body.x, body.y, body.event_id)
+    return await _rec_changed(e)
+
+
+@app.post("/api/recordings/current/capture")
+async def recording_capture():
+    """'Dart not detected': analyse the board now, so that the recording holds images of the missed dart."""
+    from .recorder import RecordingError
+
+    try:
+        item = await ctx.capture_analysis()
+        ctx.recorder.mark_late(item["id"])
+    except RecordingError as e:
+        raise HTTPException(400, str(e))
+    return await _rec_changed(ctx.recorder.event_summary(item["id"]))
+
+
+@app.delete("/api/recordings/current/entries/{uid}")
+async def recording_retract(uid: str):
+    _rec_call(ctx.recorder.retract, uid)
+    return await _rec_changed()
+
+
+@app.post("/api/recordings/current/condition")
+async def recording_condition(body: TextIn):
+    _rec_call(ctx.recorder.set_condition, body.text)
+    return await _rec_changed()
+
+
+@app.post("/api/recordings/current/note")
+async def recording_note(body: TextIn):
+    _rec_call(ctx.recorder.add_note, body.text)
+    return await _rec_changed()
+
+
+@app.get("/api/recordings/{rid}")
+async def recording_detail(rid: str, limit: int = 60):
+    detail = _rec_call(ctx.recorder.detail, rid)
+    detail["events"] = _rec_call(ctx.recorder.events, rid, max(1, min(limit, 2000)))
+    return detail
+
+
+@app.get("/api/recordings/{rid}/events/{event_id}")
+async def recording_event(rid: str, event_id: str):
+    return await asyncio.to_thread(_rec_call, ctx.recorder.event_detail, rid, event_id)
+
+
+@app.post("/api/recordings/{rid}/locate")
+async def recording_locate(rid: str, body: LocateIn):
+    """Board position (mm) and field of a point marked in a camera image of an analysis."""
+    return _rec_call(ctx.recorder.locate, rid, body.event_id, body.cam, body.x, body.y, ctx.spec)
+
+
+@app.get("/api/recordings/{rid}/frames/{image}")
+async def recording_frame(rid: str, image: str):
+    p = _rec_call(ctx.recorder.image_path, rid, image)
+    return FileResponse(p, media_type="image/png" if p.suffix == ".png" else "image/jpeg",
+                        headers={"Cache-Control": "private, max-age=86400"})
+
+
+@app.get("/api/recordings/{rid}/export.zip")
+async def recording_export(rid: str):
+    from starlette.background import BackgroundTask
+
+    path = await asyncio.to_thread(_rec_call, ctx.recorder.export, rid)
+    return FileResponse(path, media_type="application/zip", filename=f"dartvision-{rid}.zip",
+                        background=BackgroundTask(path.unlink, missing_ok=True))
+
+
+@app.delete("/api/recordings/{rid}")
+async def recording_delete(rid: str):
+    await asyncio.to_thread(_rec_call, ctx.recorder.delete, rid)
+    return {"ok": True}
 
 
 # =========================================================================== simulation helpers

@@ -47,6 +47,8 @@ class CamState:
     track_fail: int = 0                              # consecutive failed drift checks
     track_message: str = ""
     corrections: int = 0                             # automatic calibration corrections since start
+    baseline_id: str = ""                            # ids of the stills above (for recordings / replay)
+    empty_id: str = ""
 
 
 @dataclass
@@ -70,6 +72,11 @@ class AnalysisRecord:
     observations: dict = field(default_factory=dict)
     cam_info: dict = field(default_factory=dict)
     tracking: dict = field(default_factory=dict)
+    # what the analysis started from (recordings need it to replay the analysis later)
+    inputs: dict = field(default_factory=dict)        # cid -> {"image", "baseline", "empty"} still ids
+    darts_before: int = 0
+    calibrations: dict = field(default_factory=dict)  # cid -> CameraCalibration used
+    analysis_ms: float = 0.0
 
 
 EventCallback = Callable[[dict], Awaitable[None]]
@@ -117,12 +124,17 @@ class DetectionEngine:
         self._task: asyncio.Task | None = None
         self._reference_ts = 0.0
         self._force_reference = False
+        self._force_analysis = False
         self._lock = asyncio.Lock()
         self._disturbance_streak = 0
         self._init_pending = False
         self._started_at = time.monotonic()
         self.history: list[AnalysisRecord] = []
         self.tracking_enabled = True
+        # synchronous observers of every reference / analysis (e.g. the recorder); called on the event loop,
+        # must not block. They receive the still images, which are never modified in place.
+        self.observers: list[Callable[[dict], None]] = []
+        self._reference_reason = "start"
 
     # ------------------------------------------------------------------ configuration
     def update_sources(self, sources: dict[str, FrameSource]) -> None:
@@ -163,11 +175,17 @@ class DetectionEngine:
         self.paused = paused
         self.status.state = "paused" if paused else "waiting"
 
-    def request_reference(self) -> None:
+    def request_reference(self, reason: str = "manual") -> None:
         """Next still image is taken as the empty board (user confirmed the board is empty)."""
         self._force_reference = True
+        self._reference_reason = reason
         self._last_motion = time.monotonic()
         self.status.state = "motion"
+
+    def request_analysis(self) -> None:
+        """Analyse the current stills as soon as the board is still, even without detected motion
+        (e.g. the user says a dart was not detected)."""
+        self._force_analysis = True
 
     # ------------------------------------------------------------------ main loop
     async def _loop(self) -> None:
@@ -214,6 +232,7 @@ class DetectionEngine:
                 waiting_for_others = len(active) < len(self.sources) and now - self._started_at < 5.0
                 if not waiting_for_others:
                     self._force_reference = True
+                    self._reference_reason = "start"
             else:
                 self._init_pending = True           # a camera (re)connected later: initialise only that one
         if moved:
@@ -222,9 +241,10 @@ class DetectionEngine:
                 self.status.state = "motion"
                 await self._emit({"type": "engine", "state": "motion"})
             return
-        if self.status.state == "motion" or self._force_reference or self._init_pending:
+        if self.status.state == "motion" or self._force_reference or self._init_pending or self._force_analysis:
             if (now - self._last_motion) * 1000 >= self.params.settle_ms:
                 self._init_pending = False
+                self._force_analysis = False
                 self.status.state = "analysing"
                 async with self._lock:
                     await self._analyse(active)
@@ -262,7 +282,14 @@ class DetectionEngine:
             return
         if self._force_reference:
             self._force_reference = False
-            tracked = await asyncio.to_thread(self.set_reference_sync, stills)
+            ref_id = "ref-" + time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
+            ids = {cid: f"{ref_id}_{cid}" for cid in stills}
+            calibs = {cid: self.calibrations[cid] for cid in stills if cid in self.calibrations}
+            darts_before = self.status.darts_on_board
+            tracked = await asyncio.to_thread(self.set_reference_sync, stills, ids)
+            self._notify({"type": "reference", "id": ref_id, "ts": time.time(), "reason": self._reference_reason,
+                          "stills": stills, "ids": ids, "calibrations": calibs, "darts_before": darts_before,
+                          "tracking": tracked})
             if tracked:
                 await self._emit({"type": "tracking", "cameras": tracked})
             self.status.darts_on_board = 0
@@ -273,9 +300,11 @@ class DetectionEngine:
         record = await asyncio.to_thread(self._analyse_sync, stills)
         self.status.analyses += 1
         self.status.last_analysis_ms = (time.perf_counter() - t0) * 1000
+        record.analysis_ms = self.status.last_analysis_ms
         self.status.last_event = record.kind
         self.history.append(record)
         self.history = self.history[-self.keep_captures:]
+        self._notify({"type": "analysis", "record": record, "stills": stills})
         if record.kind == "dart":
             self.status.darts_on_board += 1
             await self._emit({"type": "dart", "id": record.id, "located": record.located,
@@ -283,8 +312,6 @@ class DetectionEngine:
         elif record.kind == "takeout":
             self.status.darts_on_board = 0
             await self._emit({"type": "takeout", "id": record.id})
-        if record.tracking:
-            await self._emit({"type": "tracking", "cameras": record.tracking})
         elif record.kind == "removal":
             self.status.darts_on_board = max(0, self.status.darts_on_board - 1)
             await self._emit({"type": "removal", "id": record.id})
@@ -292,12 +319,23 @@ class DetectionEngine:
             await self._emit({"type": "disturbance", "id": record.id, "info": record.cam_info})
         elif record.kind == "undetected":
             await self._emit({"type": "undetected", "id": record.id, "info": record.cam_info})
+        if record.tracking:
+            await self._emit({"type": "tracking", "cameras": record.tracking})
 
-    def set_reference_sync(self, stills: dict[str, np.ndarray]) -> dict:
+    def _notify(self, ev: dict) -> None:
+        for fn in list(self.observers):
+            try:
+                fn(ev)
+            except Exception:
+                log.exception("engine observer failed")
+
+    def set_reference_sync(self, stills: dict[str, np.ndarray], ids: dict[str, str] | None = None) -> dict:
         """Take the current stills as the empty board; check image quality and follow camera movements."""
         for cid, img in stills.items():
-            self.cams[cid].baseline = img
-            self.cams[cid].empty_ref = img
+            st = self.cams[cid]
+            st.baseline = img
+            st.empty_ref = img
+            st.baseline_id = st.empty_id = (ids or {}).get(cid, "")
         self._reference_ts = time.time()
         return self.check_empty_board(stills)
 
@@ -350,9 +388,17 @@ class DetectionEngine:
         return {"shift_px": new.tracking["shift_px"], "max_shift_px": new.tracking["max_shift_px"],
                 "calibration": new.to_dict()}
 
-    def _analyse_sync(self, stills: dict[str, np.ndarray]) -> AnalysisRecord:
+    def _analyse_sync(self, stills: dict[str, np.ndarray], ids: dict[str, str] | None = None) -> AnalysisRecord:
         p = self.params
         rec = AnalysisRecord(id=time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4], ts=time.time(), kind="none")
+        ids = ids or {cid: f"{rec.id}_{cid}" for cid in stills}
+        rec.darts_before = self.status.darts_on_board
+        for cid in stills:
+            st = self.cams[cid]
+            rec.inputs[cid] = {"image": ids[cid], "baseline": st.baseline_id if st.baseline is not None else "",
+                               "empty": st.empty_id if st.empty_ref is not None else ""}
+            if cid in self.calibrations:
+                rec.calibrations[cid] = self.calibrations[cid]
         empty_votes, change_votes, removal_votes = 0, 0, 0
         observations: list[tuple[DartObservation, CameraCalibration, tuple[int, int]]] = []
         debug: dict[str, tuple] = {}
@@ -365,6 +411,7 @@ class DetectionEngine:
             if st.baseline is None or st.baseline.shape != img.shape:
                 st.baseline = img
                 st.empty_ref = img
+                st.baseline_id = st.empty_id = ids[cid]
                 continue
             cm_base = change_mask(st.baseline, img, roi, p)
             cm_empty = change_mask(st.empty_ref, img, roi, p) if st.empty_ref is not None else cm_base
@@ -427,8 +474,10 @@ class DetectionEngine:
         if rec.kind != "disturbance" or self._disturbance_streak >= 2:
             for cid, img in stills.items():
                 self.cams[cid].baseline = img
+                self.cams[cid].baseline_id = ids[cid]
                 if rec.kind == "takeout" or (empty_votes == n and self.status.darts_on_board == 0):
                     self.cams[cid].empty_ref = img
+                    self.cams[cid].empty_id = ids[cid]
         if rec.kind == "takeout":
             self._reference_ts = time.time()
             rec.tracking = self.check_empty_board(stills)

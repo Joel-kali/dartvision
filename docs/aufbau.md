@@ -116,3 +116,4 @@ docker compose up -d --build        # → http://umbrel.local:8091
 | Hinweise zu Bildqualität (dunkel, überbelichtet, unscharf) | Erscheinen im Tab *Kameras*, geprüft bei jedem leeren Board. Licht bzw. Belichtung anpassen oder Objektiv scharf stellen. |
 | Gezogene Darts werden nicht erkannt | *Einstellungen → Referenzbild neu aufnehmen* (bei leerem Board), z. B. nach einer sehr starken Lichtänderung. |
 | Bild gespiegelt | In den Bildeinstellungen *Horizontal spiegeln* umschalten, danach neu kalibrieren. |
+| Erkennung bleibt unzuverlässig | Eine **Testaufnahme** machen (Tab *Aufnahme*, Anleitung: [testaufnahme.md](testaufnahme.md)) und die exportierte Datei weitergeben: Damit lässt sich jeder Fehler am Rechner exakt nachstellen. |

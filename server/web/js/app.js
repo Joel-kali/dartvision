@@ -5,9 +5,10 @@ import * as game from "./game.js";
 import * as calibrate from "./calibrate.js";
 import * as cameras from "./cameras.js";
 import * as history from "./history.js";
+import * as record from "./record.js";
 import * as settings from "./settings.js";
 
-const VIEWS = { game, calibrate, cameras, history, settings };
+const VIEWS = { game, calibrate, cameras, history, record, settings };
 let current = null;
 
 for (const [name, mod] of Object.entries(VIEWS)) mod.mount(document.getElementById(`view-${name}`));
@@ -40,8 +41,19 @@ function updatePill(state) {
   txt.textContent = `${STATE_TEXT[s] || s} · ${ready}/${cams.length} Kam.${eng?.darts_on_board ? ` · ${eng.darts_on_board} im Board` : ""}`;
 }
 
+function updateRecPill(state) {
+  const pill = document.getElementById("rec-pill");
+  const r = state?.recording;
+  pill.hidden = !r?.active;
+  if (r?.active) {
+    const s = r.summary || {};
+    pill.querySelector(".txt").textContent = `REC${s.unconfirmed ? ` · ${s.unconfirmed} offen` : ""}`;
+  }
+}
+
 onState((state) => {
   updatePill(state);
+  updateRecPill(state);
   if (current) VIEWS[current].update?.(state);
 });
 

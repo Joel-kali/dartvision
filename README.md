@@ -58,17 +58,31 @@ The remaining wrong ones are mostly darts within 1 mm of a wire, and long hard s
 Real cameras will be worse (sensor quirks, motion blur, real lighting); the app logs corrections, so you can see the
 real hit rate under *Statistik*.
 
+### Test recordings: measuring on the real board
+
+The *Aufnahme* tab records real throws: every analysed still, the empty-board references, the calibration and settings
+in use, the live result and the truth the player enters (confirm, correct by tapping the dart tip in a zoomable camera
+image, "not detected", "no dart"). The export is one ZIP file. `tools/replay.py` replays every analysis of it through
+the current code and compares with the truth, per test condition, so every change to the detection can be measured
+on real data before it ships. Guide (German): [docs/testaufnahme.md](docs/testaufnahme.md).
+
+```bash
+python tools/replay.py recording.zip                       # recorded settings
+python tools/replay.py recording.zip --basis --set min_diff=18 --captures out/
+```
+
 ## Repository layout
 
 | Path | Content |
 |---|---|
-| `server/app/` | Python server (FastAPI). `board.py` scoring, `geometry.py` homography/pose/lens distortion/fusion, `autocal.py` edge-based calibration refinement and drift tracking, `detector.py` image analysis (light correction, shadows), `locate.py` per-camera → board position, `engine.py` state machine, `games/` rules, `simulation.py`/`simcam.py` virtual board + cameras, `bench.py` accuracy benchmark |
+| `server/app/` | Python server (FastAPI). `board.py` scoring, `geometry.py` homography/pose/lens distortion/fusion, `autocal.py` edge-based calibration refinement and drift tracking, `detector.py` image analysis (light correction, shadows), `locate.py` per-camera → board position, `engine.py` state machine, `recorder.py` test recordings, `replay.py` replay + evaluation, `games/` rules, `simulation.py`/`simcam.py` virtual board + cameras, `bench.py` accuracy benchmark |
 | `server/web/` | Web app (plain ES modules, no build step) |
 | `server/tests/` | pytest: scoring, geometry, full vision pipeline on rendered images, engine with live simulated cameras, games, API |
 | `firmware/DartCam/` | ESP32-S3 camera firmware (Arduino, esp32 core 3.x) |
 | `umbrel-store/` | Umbrel community app store (put its content into its own repository) |
 | `tools/dev_server.py` | Run the server locally, demo mode by default |
-| `tools/benchmark.py` | Accuracy benchmark under realistic disturbances (lens distortion, shadows, lighting, knocked camera) |
+| `tools/benchmark.py` | Accuracy benchmark under realistic disturbances (lens distortion, shadows, lighting, knocked camera); `--record` writes a synthetic test recording |
+| `tools/replay.py` | Replay a test recording (ZIP or folder) through the current detection and compare with the truth |
 
 ## Development
 

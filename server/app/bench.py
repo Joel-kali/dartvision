@@ -108,7 +108,11 @@ def _refine(cal: CameraCalibration, image: np.ndarray) -> CameraCalibration:
 
 def run(cond: Condition, rounds: int = 12, seed: int = 42, params: DetectionParams | None = None,
         autocal: bool = True, tracking: bool = True, verbose: bool = False,
-        capture_dir=None) -> BenchResult:
+        capture_dir=None, recorder=None) -> BenchResult:
+    """recorder: an active app.recorder.Recorder; gets every reference and analysis plus the true hit,
+    i.e. a synthetic test recording that tools/replay.py can replay."""
+    import time
+
     from .engine import DetectionEngine
 
     params = params or DetectionParams()
@@ -139,8 +143,17 @@ def run(cond: Condition, rounds: int = 12, seed: int = 42, params: DetectionPara
                              keep_captures=1000, save_raw=False)
     engine.tracking_enabled = tracking
 
+    if recorder is not None:
+        recorder.set_condition(cond.name)
+
     def reference(stills):
-        engine.set_reference_sync(stills)
+        ref_id = f"ref-{time.strftime('%Y%m%d-%H%M%S')}-{rnd.getrandbits(32):08x}"
+        ids = {cid: f"{ref_id}_{cid}" for cid in stills}
+        tracked = engine.set_reference_sync(stills, ids)
+        if recorder is not None:
+            recorder.on_engine({"type": "reference", "id": ref_id, "ts": time.time(), "reason": "bench",
+                                "stills": stills, "ids": ids, "calibrations": dict(engine.calibrations),
+                                "darts_before": engine.status.darts_on_board, "tracking": tracked})
 
     errors, wrong, missing, total = [], [], 0, 0
     for r in range(rounds):
@@ -151,8 +164,12 @@ def run(cond: Condition, rounds: int = 12, seed: int = 42, params: DetectionPara
             ang = rnd.uniform(0, 2 * np.pi)
             d = SimDart.random(rad * np.cos(ang), rad * np.sin(ang), rnd)
             board = Scene(darts=board.darts + [d])
-            rec = engine._analyse_sync(shoot(live_poses, board))
+            stills = shoot(live_poses, board)
+            rec = engine._analyse_sync(stills)
             total += 1
+            if recorder is not None:
+                recorder.on_engine({"type": "analysis", "record": rec, "stills": stills})
+                recorder.add_truth(rec.id, True, score_point(d.x, d.y).label, d.x, d.y, source="bench")
             if rec.kind != "dart" or not rec.located:
                 missing += 1
                 if verbose:

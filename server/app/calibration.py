@@ -8,8 +8,8 @@ import cv2
 import numpy as np
 
 from .board import DEFAULT_SPEC, BoardSpec, calibration_points
-from .geometry import (CameraPose, HomographyFit, apply_h, board_region_polygon, fit_homography,
-                       pose_from_homography)
+from .geometry import (CameraPose, HomographyFit, apply_h, board_region_polygon, distort_points, fit_homography,
+                       has_distortion, pose_from_homography, undistort_points)
 
 
 class CalibrationError(ValueError):
@@ -21,12 +21,15 @@ class CameraCalibration:
     cam_id: str
     image_size: tuple[int, int]
     points: list[dict]                       # [{"name": "D20|1", "x": px, "y": px}, ...]
-    H: np.ndarray                            # board mm -> image px
+    H: np.ndarray                            # board mm -> undistorted image px
     pose: CameraPose
     rms_px: float
     max_px: float
     residuals: dict[str, float] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+    dist: tuple[float, float] = (0.0, 0.0)  # radial lens distortion (k1, k2), see geometry.distort_points
+    refine: dict | None = None               # result of the automatic edge refinement (autocal)
+    tracking: dict | None = None             # last automatic drift correction
     _roi_cache: np.ndarray | None = field(default=None, repr=False, compare=False)
     _roi_cache_size: tuple[int, int] | None = field(default=None, repr=False, compare=False)
 
@@ -76,11 +79,46 @@ class CameraCalibration:
     def G(self) -> np.ndarray:
         return np.linalg.inv(self.H)
 
-    def image_to_board(self, pts) -> np.ndarray:
-        return apply_h(self.G, pts)
+    @property
+    def distorted(self) -> bool:
+        return has_distortion(self.dist)
 
-    def board_to_image(self, pts) -> np.ndarray:
-        return apply_h(self.H, pts)
+    def K_for(self, image_size: tuple[int, int] | None = None) -> np.ndarray:
+        size = tuple(image_size or self.image_size)
+        sx, sy = size[0] / self.image_size[0], size[1] / self.image_size[1]
+        return np.diag([sx, sy, 1.0]) @ self.pose.K
+
+    def undistort_px(self, pts, image_size: tuple[int, int] | None = None) -> np.ndarray:
+        """Pixel coordinates as seen by the lens -> ideal pinhole pixel coordinates (same resolution)."""
+        if not self.distorted:
+            return np.asarray(pts, dtype=np.float64).copy()
+        return undistort_points(pts, self.K_for(image_size), self.dist)
+
+    def distort_px(self, pts, image_size: tuple[int, int] | None = None) -> np.ndarray:
+        if not self.distorted:
+            return np.asarray(pts, dtype=np.float64).copy()
+        return distort_points(pts, self.K_for(image_size), self.dist)
+
+    def image_to_board(self, pts, image_size: tuple[int, int] | None = None) -> np.ndarray:
+        size = tuple(image_size or self.image_size)
+        return apply_h(np.linalg.inv(self.scaled_H(size)), self.undistort_px(pts, size))
+
+    def board_to_image(self, pts, image_size: tuple[int, int] | None = None) -> np.ndarray:
+        size = tuple(image_size or self.image_size)
+        return self.distort_px(apply_h(self.scaled_H(size), pts), size)
+
+    def with_geometry(self, H: np.ndarray, dist=(0.0, 0.0), focal: float | None = None) -> "CameraCalibration":
+        """Copy with a new homography / distortion (pose is re-derived, clicked points are kept)."""
+        pose = pose_from_homography(H, self.image_size, focal_hint=focal or self.pose.focal)
+        if focal is not None or not pose.focal_estimated:
+            from .geometry import _pose_for_focal
+            f = focal or self.pose.focal
+            K, R, t, _ = _pose_for_focal(H, f, self.image_size[0] / 2, self.image_size[1] / 2)
+            pose = CameraPose(K=K, R=R, t=t, focal_estimated=self.pose.focal_estimated)
+        return CameraCalibration(cam_id=self.cam_id, image_size=self.image_size, points=self.points, H=H, pose=pose,
+                                 rms_px=self.rms_px, max_px=self.max_px, residuals=dict(self.residuals),
+                                 warnings=list(self.warnings), dist=(float(dist[0]), float(dist[1])),
+                                 refine=self.refine, tracking=self.tracking)
 
     def roi_mask(self, image_size: tuple[int, int] | None = None) -> np.ndarray:
         """Mask (uint8 0/255) of where darts can appear in this camera's image."""
@@ -89,7 +127,7 @@ class CameraCalibration:
             return self._roi_cache
         w, h = size
         sx, sy = w / self.image_size[0], h / self.image_size[1]
-        poly = board_region_polygon(self.pose, self.image_size).astype(np.float64)
+        poly = board_region_polygon(self.pose, self.image_size, dist=self.dist).astype(np.float64)
         poly[:, 0] *= sx
         poly[:, 1] *= sy
         mask = np.zeros((h, w), np.uint8)
@@ -117,13 +155,18 @@ class CameraCalibration:
             "camera_height_mm": round(self.pose.height, 1),
             "camera_position_mm": [round(v, 1) for v in self.pose.center.tolist()],
             "focal_px": round(self.pose.focal, 1),
+            "dist": [float(v) for v in self.dist],
+            "refine": self.refine,
+            "tracking": self.tracking,
         }
 
     @classmethod
     def from_dict(cls, d: dict) -> "CameraCalibration":
         return cls(cam_id=d["cam_id"], image_size=tuple(d["image_size"]), points=d["points"],
                    H=np.array(d["H"]), pose=CameraPose.from_dict(d["pose"]), rms_px=d["rms_px"],
-                   max_px=d["max_px"], residuals=d.get("residuals", {}), warnings=d.get("warnings", []))
+                   max_px=d["max_px"], residuals=d.get("residuals", {}), warnings=d.get("warnings", []),
+                   dist=tuple(float(v) for v in (d.get("dist") or (0.0, 0.0))[:2]), refine=d.get("refine"),
+                   tracking=d.get("tracking"))
 
 
 def _max_triangle_area(pts: np.ndarray) -> float:

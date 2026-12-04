@@ -14,7 +14,7 @@ import cv2
 import numpy as np
 
 from .board import DEFAULT_SPEC, SEGMENT_ORDER, BoardSpec, boundary_angle, calibration_points
-from .geometry import CameraPose
+from .geometry import CameraPose, distort_points, has_distortion, undistort_points
 
 TEX_SCALE = 3.0          # texture pixels per mm
 TEX_HALF_MM = 240.0      # texture covers +-240 mm
@@ -27,8 +27,13 @@ def _board_texture(spec: BoardSpec = DEFAULT_SPEC) -> np.ndarray:
     img = np.full((size, size, 3), (25, 25, 25), np.uint8)
     c = size / 2
 
+    SH = 4                                  # sub-pixel bits for the OpenCV drawing functions
+
     def to_px(x, y):
         return int(round(c + x * TEX_SCALE)), int(round(c - y * TEX_SCALE))
+
+    def to_fx(x, y):
+        return int(round((c + x * TEX_SCALE) * 16)), int(round((c - y * TEX_SCALE) * 16))
 
     black, cream = (30, 30, 30), (190, 225, 235)
     red, green = (40, 40, 200), (60, 150, 40)
@@ -48,23 +53,23 @@ def _board_texture(spec: BoardSpec = DEFAULT_SPEC) -> np.ndarray:
             else:
                 col = red if dark else green
             pts = []
-            for a in np.linspace(a0, a1, 12):
-                pts.append(to_px(r_out * math.cos(math.radians(a)), r_out * math.sin(math.radians(a))))
-            for a in np.linspace(a1, a0, 12):
-                pts.append(to_px(r_in * math.cos(math.radians(a)), r_in * math.sin(math.radians(a))))
-            cv2.fillPoly(img, [np.array(pts, np.int32)], col, lineType=cv2.LINE_AA)
-    cv2.circle(img, to_px(0, 0), int(spec.bull_outer * TEX_SCALE), green, -1, cv2.LINE_AA)
-    cv2.circle(img, to_px(0, 0), int(spec.bull_inner * TEX_SCALE), red, -1, cv2.LINE_AA)
+            for a in np.linspace(a0, a1, 24):
+                pts.append(to_fx(r_out * math.cos(math.radians(a)), r_out * math.sin(math.radians(a))))
+            for a in np.linspace(a1, a0, 24):
+                pts.append(to_fx(r_in * math.cos(math.radians(a)), r_in * math.sin(math.radians(a))))
+            cv2.fillPoly(img, [np.array(pts, np.int32)], col, lineType=cv2.LINE_AA, shift=SH)
+    cv2.circle(img, to_fx(0, 0), int(round(spec.bull_outer * TEX_SCALE * 16)), green, -1, cv2.LINE_AA, SH)
+    cv2.circle(img, to_fx(0, 0), int(round(spec.bull_inner * TEX_SCALE * 16)), red, -1, cv2.LINE_AA, SH)
 
     wire = (175, 175, 175)
     for r in (spec.double_outer, spec.double_inner, spec.triple_outer, spec.triple_inner,
               spec.bull_outer, spec.bull_inner):
-        cv2.circle(img, to_px(0, 0), int(r * TEX_SCALE), wire, 1, cv2.LINE_AA)
+        cv2.circle(img, to_fx(0, 0), int(round(r * TEX_SCALE * 16)), wire, 2, cv2.LINE_AA, SH)
     for i in range(20):
         a = math.radians(boundary_angle(i))
-        p0 = to_px(spec.bull_outer * math.cos(a), spec.bull_outer * math.sin(a))
-        p1 = to_px(spec.double_outer * math.cos(a), spec.double_outer * math.sin(a))
-        cv2.line(img, p0, p1, wire, 1, cv2.LINE_AA)
+        p0 = to_fx(spec.bull_outer * math.cos(a), spec.bull_outer * math.sin(a))
+        p1 = to_fx(spec.double_outer * math.cos(a), spec.double_outer * math.sin(a))
+        cv2.line(img, p0, p1, wire, 2, cv2.LINE_AA, SH)
     for i, n in enumerate(SEGMENT_ORDER):
         a = math.radians(90 - 18 * i)
         x, y = to_px(197 * math.cos(a), 197 * math.sin(a))
@@ -174,7 +179,7 @@ def _draw_dart(img: np.ndarray, pose: CameraPose, dart: SimDart, ss: int) -> Non
 
     def proj(X):
         p = pose.project(X)
-        return None if p is None else p * ss
+        return None if p is None else p * ss + (ss - 1) / 2
 
     # flights first when they are further away than the barrel (painter's algorithm, roughly)
     polys = []
@@ -227,7 +232,7 @@ def _draw_hand(img: np.ndarray, pose: CameraPose, center_xy, ss: int) -> None:
         if p is None:
             continue
         rad = pose.focal * r / pose.depth(X) * ss
-        cv2.circle(img, tuple(np.round(p * ss).astype(int)), int(round(rad)), skin, -1, cv2.LINE_AA)
+        cv2.circle(img, tuple(np.round(p * ss + (ss - 1) / 2).astype(int)), int(round(rad)), skin, -1, cv2.LINE_AA)
 
 
 # --------------------------------------------------------------------------- rendering
@@ -240,8 +245,8 @@ def _room_layer(pose: CameraPose, w: int, h: int, ss: int):
     if key not in _ROOM_CACHE:
         Kinv = np.linalg.inv(pose.K)
         rays_z = (pose.R.T @ Kinv)[2]
-        us = (np.arange(w * ss, dtype=np.float32) + 0.5) / ss
-        vs = (np.arange(h * ss, dtype=np.float32) + 0.5) / ss
+        us = (np.arange(w * ss, dtype=np.float32) - (ss - 1) / 2) / ss
+        vs = (np.arange(h * ss, dtype=np.float32) - (ss - 1) / 2) / ss
         dz = rays_z[0] * us[None, :] + rays_z[1] * vs[:, None] + rays_z[2]
         room = dz >= -1e-4
         if room.any():
@@ -259,15 +264,109 @@ class Scene:
     darts: list[SimDart] = field(default_factory=list)
     hand_at: tuple[float, float] | None = None
     brightness: float = 1.0
+    light: tuple[float, float, float] | None = None   # point light (board mm): darts cast shadows on the board
+    shadow_strength: float = 0.45                      # how much light a shadow takes away (0..1)
+    gradient: float = 0.0                              # left/right illumination slope (fraction over the image)
+
+
+def _shadow_layer(scene: Scene, spec: BoardSpec) -> np.ndarray | None:
+    """Shadow mask (float 0..1) in board texture coordinates, cast by the darts from the point light."""
+    if scene.light is None or not scene.darts:
+        return None
+    L = np.asarray(scene.light, float)
+    size = int(2 * TEX_HALF_MM * TEX_SCALE)
+    mask = np.zeros((size, size), np.float32)
+    c = size / 2
+
+    def tex(P):
+        # project the 3D point from the light onto the board plane z = 0
+        k = L[2] / max(L[2] - P[2], 1e-3)
+        S = L + (P - L) * k
+        return c + S[0] * TEX_SCALE, c - S[1] * TEX_SCALE
+
+    for d in scene.darts:
+        P0 = np.array([d.x, d.y, 0.0])
+        ax = d.axis
+        for s0, s1, r, _ in _DART_PARTS:
+            a, b = tex(P0 + ax * s0), tex(P0 + ax * s1)
+            cv2.line(mask, (int(round(a[0])), int(round(a[1]))), (int(round(b[0])), int(round(b[1]))), 1.0,
+                     max(1, int(round(2 * r * TEX_SCALE))), cv2.LINE_AA)
+        e1, e2 = _perp_basis(ax, d.spin_deg)
+        for e in (e1, e2):
+            quad = [P0 + ax * s + e * hw for s, hw in _FLIGHT] + [P0 + ax * s - e * hw for s, hw in reversed(_FLIGHT)]
+            pts = np.array([tex(q) for q in quad], np.float32)
+            cv2.fillPoly(mask, [np.round(pts).astype(np.int32)], 1.0, cv2.LINE_AA)
+    return cv2.GaussianBlur(mask, (0, 0), 2.5 * TEX_SCALE / 3.0)
+
+
+_DIST_MAP_CACHE: dict[tuple, tuple[np.ndarray, np.ndarray]] = {}
+
+
+def _distortion_maps(K: np.ndarray, dist, size: tuple[int, int], margin: tuple[float, float]):
+    key = (K.tobytes(), tuple(float(v) for v in dist), size, margin)
+    if key not in _DIST_MAP_CACHE:
+        w, h = size
+        xs, ys = np.meshgrid(np.arange(w, dtype=np.float64), np.arange(h, dtype=np.float64))
+        und = undistort_points(np.column_stack([xs.ravel(), ys.ravel()]), K, dist)
+        mx = (und[:, 0] + margin[0]).reshape(h, w).astype(np.float32)
+        my = (und[:, 1] + margin[1]).reshape(h, w).astype(np.float32)
+        _DIST_MAP_CACHE[key] = (mx, my)
+        if len(_DIST_MAP_CACHE) > 8:
+            _DIST_MAP_CACHE.pop(next(iter(_DIST_MAP_CACHE)))
+    return _DIST_MAP_CACHE[key]
 
 
 def render(pose: CameraPose, scene: Scene, image_size=(1280, 720), spec: BoardSpec = DEFAULT_SPEC,
-           noise_sigma: float = 2.0, rng: np.random.Generator | None = None, supersample: int = 2) -> np.ndarray:
+           noise_sigma: float = 2.0, rng: np.random.Generator | None = None, supersample: int = 2,
+           dist=None, blur_sigma: float = 0.0, jpeg_quality: int | None = None) -> np.ndarray:
+    """Render what the camera sees.
+
+    dist: radial lens distortion (k1, k2) of the virtual lens, blur_sigma: defocus in px,
+    jpeg_quality: run the frame through JPEG like the ESP32 stream does.
+    """
+    if has_distortion(dist):
+        # render an undistorted, larger canvas and resample it through the lens model
+        w, h = image_size
+        corners = np.array([[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1], [w / 2, 0], [0, h / 2]], float)
+        und = undistort_points(corners, pose.K, dist)
+        mx = int(math.ceil(max(0.0, -und[:, 0].min(), und[:, 0].max() - (w - 1)))) + 4
+        my = int(math.ceil(max(0.0, -und[:, 1].min(), und[:, 1].max() - (h - 1)))) + 4
+        K2 = pose.K.copy()
+        K2[0, 2] += mx
+        K2[1, 2] += my
+        big_pose = CameraPose(K=K2, R=pose.R, t=pose.t, focal_estimated=pose.focal_estimated)
+        canvas = _render_pinhole(big_pose, scene, (w + 2 * mx, h + 2 * my), spec, supersample)
+        mapx, mapy = _distortion_maps(pose.K, dist, (w, h), (float(mx), float(my)))
+        img = cv2.remap(canvas, mapx, mapy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE).astype(np.float32)
+    else:
+        img = _render_pinhole(pose, scene, image_size, spec, supersample).astype(np.float32)
+
+    if scene.gradient:
+        ramp = np.linspace(1.0 - scene.gradient / 2, 1.0 + scene.gradient / 2, img.shape[1], dtype=np.float32)
+        img *= ramp[None, :, None]
+    img *= scene.brightness
+    if blur_sigma > 0:
+        img = cv2.GaussianBlur(img, (0, 0), blur_sigma)
+    if noise_sigma > 0:
+        rng = rng or np.random.default_rng()
+        img += rng.normal(0, noise_sigma, img.shape).astype(np.float32)
+    out = np.clip(img, 0, 255).astype(np.uint8)
+    if jpeg_quality:
+        ok, buf = cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, int(jpeg_quality)])
+        out = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+    return out
+
+
+def _render_pinhole(pose: CameraPose, scene: Scene, image_size, spec: BoardSpec, supersample: int) -> np.ndarray:
     w, h = image_size
     ss = supersample
     tex = board_texture(spec)
+    shadow = _shadow_layer(scene, spec)
+    if shadow is not None:
+        tex = (tex.astype(np.float32) * (1.0 - scene.shadow_strength * shadow[..., None])).astype(np.uint8)
     H = homography_of(pose)
-    S = np.diag([ss, ss, 1.0])
+    # pixel i of the output covers supersampled pixels ss*i .. ss*i+ss-1, i.e. its centre is ss*i + (ss-1)/2
+    S = np.array([[ss, 0.0, (ss - 1) / 2], [0.0, ss, (ss - 1) / 2], [0.0, 0.0, 1.0]])
     M = S @ H @ mm_from_texture()
     big = cv2.warpPerspective(tex, M, (w * ss, h * ss), flags=cv2.INTER_LINEAR,
                               borderMode=cv2.BORDER_CONSTANT, borderValue=(70, 80, 85))
@@ -282,25 +381,31 @@ def render(pose: CameraPose, scene: Scene, image_size=(1280, 720), spec: BoardSp
         _draw_dart(big, pose, d, ss)
     if scene.hand_at is not None:
         _draw_hand(big, pose, scene.hand_at, ss)
-
-    img = cv2.resize(big, (w, h), interpolation=cv2.INTER_AREA).astype(np.float32)
-    img *= scene.brightness
-    if noise_sigma > 0:
-        rng = rng or np.random.default_rng()
-        img += rng.normal(0, noise_sigma, img.shape).astype(np.float32)
-    return np.clip(img, 0, 255).astype(np.uint8)
+    return cv2.resize(big, (w, h), interpolation=cv2.INTER_AREA)
 
 
 def ground_truth_calibration(pose: CameraPose, names: list[str] | None = None,
-                             spec: BoardSpec = DEFAULT_SPEC) -> list[dict]:
+                             spec: BoardSpec = DEFAULT_SPEC, dist=None) -> list[dict]:
     pts = calibration_points(spec)
     H = homography_of(pose)
     out = []
     for name in names or list(pts):
         x, y = pts[name]
         v = H @ np.array([x, y, 1.0])
-        out.append({"name": name, "x": float(v[0] / v[2]), "y": float(v[1] / v[2])})
+        p = distort_points(np.array([v[0] / v[2], v[1] / v[2]]), pose.K, dist)
+        out.append({"name": name, "x": float(p[0]), "y": float(p[1])})
     return out
+
+
+def bumped(pose: CameraPose, yaw_deg: float = 0.0, pitch_deg: float = 0.0, roll_deg: float = 0.0) -> CameraPose:
+    """The same camera after a small knock: rotated around its own centre."""
+    def rot(axis, deg):
+        r, _ = cv2.Rodrigues(np.asarray(axis, float) * math.radians(deg))
+        return r
+    Rd = rot([0, 1, 0], yaw_deg) @ rot([1, 0, 0], pitch_deg) @ rot([0, 0, 1], roll_deg)
+    C = pose.center
+    R = Rd @ pose.R
+    return CameraPose(K=pose.K.copy(), R=R, t=-R @ C, focal_estimated=pose.focal_estimated)
 
 
 DEFAULT_SIM_CAMERAS = {

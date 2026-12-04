@@ -11,7 +11,7 @@ let root;
 let catalog = null;          // {points: {name: [x, y]}}
 const st = {
   cam: null, img: null, size: null, points: {}, order: [...DEFAULT_SEQ, ...EXTRA_SUGGEST.slice(0, 2)],
-  active: DEFAULT_SEQ[0], preview: null, saved: null, drag: null, loading: false,
+  active: DEFAULT_SEQ[0], preview: null, saved: null, drag: null, loading: false, refine: true,
 };
 let canvas, ctx, loupe, loupeCtx;
 let built = false;
@@ -26,6 +26,8 @@ export async function onShow() {
 export function update() {
   if (!root || !built) return;
   renderCamPicker();
+  // the camera list may arrive after the view was opened (direct link to #calibrate)
+  if (!st.cam && cams().length) selectCam(cams()[0].id);
 }
 
 function cams() { return (store.state?.cameras || []).filter((c) => c.enabled !== false); }
@@ -38,7 +40,8 @@ function build() {
         <h2>Kalibrierung</h2>
         <p class="muted small" style="margin-top:0">Für jede Kamera mindestens 4 Punkte auf der Scheibe anklicken. Am genauesten sind
           die <strong>äußeren Ecken des Doppelrings</strong> an den Drähten. 6 oder mehr Punkte erhöhen die Genauigkeit
-          und zeigen, ob ein Punkt danebenliegt. Zum Feinjustieren gesetzte Punkte einfach verschieben.</p>
+          und zeigen, ob ein Punkt danebenliegt. Beim Speichern richtet DartVision das Board-Modell zusätzlich automatisch
+          an hunderten Ring- und Segmentkanten aus – dabei wird auch die Linsenverzeichnung bestimmt. Board dafür leer lassen.</p>
         <div id="cal-cams" class="seg"></div>
       </div>
       <div id="cal-main"></div>
@@ -54,9 +57,12 @@ function renderCamPicker() {
   if (!box) return;
   const list = cams();
   if (!list.length) {
-    box.outerHTML = `<div id="cal-cams" class="banner info">Keine Kamera eingerichtet. <a class="btn sm" href="#cameras">Kameras</a></div>`;
+    box.className = "banner info";
+    box.dataset.html = "";
+    box.innerHTML = `Keine Kamera eingerichtet. <a class="btn sm" href="#cameras">Kameras</a>`;
     return;
   }
+  box.className = "seg";
   const html = list.map((c) => `<button data-cam="${esc(c.id)}" class="${c.id === st.cam ? "on" : ""}">
       ${esc(c.name)} ${c.calibrated ? `<span class="badge ok">${c.calibration_rms_px ?? ""} px</span>` : `<span class="badge warn">offen</span>`}
       ${c.connected ? "" : `<span class="badge err">offline</span>`}</button>`).join("");
@@ -147,12 +153,16 @@ function renderMain() {
           <div>
             <div><strong>${nSet}</strong> Punkte gesetzt ${pv ? `· mittlere Abweichung <strong>${pv.rms_px.toFixed(2)} px</strong>` : ""}</div>
             ${pv?.camera_height_mm !== undefined ? `<div class="muted small">Kamera geschätzt ${Math.round(pv.camera_height_mm / 10)} cm vor der Scheibe, Brennweite ${Math.round(pv.focal_px)} px</div>` : ""}
+            ${pv?.refine?.accepted ? `<div class="small" style="color:var(--accent-2)">✓ Auto-Feinjustierung: ${esc(pv.refine.message)}</div>` : ""}
           </div>
           <div class="row">
             <button class="btn sm danger" data-clear ${nSet ? "" : "disabled"}>Punkte löschen</button>
+            ${cams().find((c) => c.id === st.cam)?.calibrated ? `<button class="btn sm" data-refine title="Board leer lassen">Feinjustieren</button>` : ""}
             <button class="btn primary" data-save ${nSet >= 4 && pv ? "" : "disabled"}>Speichern</button>
           </div>
         </div>
+        <label class="row small muted" style="margin-top:10px"><span class="switch"><input type="checkbox" data-autoref ${st.refine ? "checked" : ""}><span></span></span>
+          Beim Speichern automatisch an den Board-Kanten feinjustieren (korrigiert Klick-Ungenauigkeit und Linsenverzeichnung)</label>
         ${(pv?.warnings || []).map((w) => `<div class="banner warn small" style="margin-top:10px">${esc(w)}</div>`).join("")}
       </div>
     </div>`;
@@ -165,6 +175,8 @@ function renderMain() {
   main.querySelector("[data-reload]").onclick = loadImage;
   main.querySelector("[data-clear]").onclick = () => { st.points = {}; st.preview = null; st.active = st.order[0]; renderMain(); setupCanvas(); draw(); };
   main.querySelector("[data-save]").onclick = save;
+  main.querySelector("[data-autoref]").onchange = (e) => { st.refine = e.target.checked; };
+  main.querySelector("[data-refine]")?.addEventListener("click", refineNow);
   main.querySelector("[data-auto]")?.addEventListener("click", async () => {
     const r = await guard(() => api(`/api/sim/calibration/${encodeURIComponent(st.cam)}`));
     if (!r) return;
@@ -279,11 +291,24 @@ function applyH(H, x, y) {
   return [(H[0][0] * x + H[0][1] * y + H[0][2]) / w, (H[1][0] * x + H[1][1] * y + H[1][2]) / w];
 }
 
+// radial lens distortion (same model as the server: x_d = x * (1 + k1 r^2 + k2 r^4))
+function distort(p, K, dist) {
+  const x = (p[0] - K[0][2]) / K[0][0], y = (p[1] - K[1][2]) / K[1][1];
+  const r2 = x * x + y * y, f = 1 + dist[0] * r2 + dist[1] * r2 * r2;
+  return [x * f * K[0][0] + K[0][2], y * f * K[1][1] + K[1][2]];
+}
+
 function drawOverlay(c, map, lw) {
   const H = st.preview?.H;
   if (!H) return;
   const sx = st.size[0] / st.preview.image_size[0], sy = st.size[1] / st.preview.image_size[1];
-  const proj = (x, y) => { const p = applyH(H, x, y); return p ? map(p[0] * sx, p[1] * sy) : null; };
+  const K = st.preview.pose?.K, dist = st.preview.dist || [0, 0];
+  const proj = (x, y) => {
+    let p = applyH(H, x, y);
+    if (!p) return null;
+    if (K && (dist[0] || dist[1])) p = distort(p, K, dist);
+    return map(p[0] * sx, p[1] * sy);
+  };
   c.lineWidth = 1.5 * lw;
   c.strokeStyle = "rgba(61, 214, 140, .9)";
   for (const r of [SPEC.bull_inner, SPEC.bull_outer, SPEC.triple_inner, SPEC.triple_outer, SPEC.double_inner, SPEC.double_outer]) {
@@ -341,7 +366,7 @@ function draw() {
 
 // --------------------------------------------------------------------------- server round trips
 function payload() {
-  return { image_size: st.size, points: Object.entries(st.points).map(([name, [x, y]]) => ({ name, x, y })) };
+  return { image_size: st.size, points: Object.entries(st.points).map(([name, [x, y]]) => ({ name, x, y })), refine: st.refine };
 }
 
 let previewSeq = 0;
@@ -364,10 +389,27 @@ async function save() {
   const r = await guard(() => api(`/api/calibration/${encodeURIComponent(st.cam)}`, { method: "PUT", body: payload() }));
   if (r) {
     st.preview = r;
-    toast(`Kalibrierung gespeichert (${r.rms_px.toFixed(2)} px). Board leer lassen – Referenz wird aufgenommen.`);
+    const rr = r.refine_result;
+    if (rr && !rr.accepted) toast(`Auto-Feinjustierung nicht übernommen: ${rr.message}`, "warn");
+    toast(`Kalibrierung gespeichert${rr?.accepted ? ` und feinjustiert (${rr.edge_points} Kantenpunkte)` : ` (${r.rms_px.toFixed(2)} px)`}. Board leer lassen – Referenz wird aufgenommen.`);
+    renderMain();
     const next = cams().find((c) => !c.calibrated && c.id !== st.cam);
     if (next) setTimeout(() => selectCam(next.id), 600);
   }
+}
+
+async function refineNow() {
+  const r = await guard(() => api(`/api/calibration/${encodeURIComponent(st.cam)}/refine`, { method: "POST" }));
+  if (!r) return;
+  const rr = r.refine_result;
+  if (rr?.accepted) {
+    st.preview = r;
+    toast(`Feinjustiert: ${rr.message}`);
+    await loadImage();
+  } else {
+    toast(`Feinjustierung nicht möglich: ${rr?.message || "unbekannter Fehler"}`, "warn");
+  }
+  renderMain();
 }
 
 export function onHide() { st.drag = null; }

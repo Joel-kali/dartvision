@@ -82,6 +82,7 @@ class CameraIn(BaseModel):
 class CalibrationIn(BaseModel):
     image_size: tuple[int, int]
     points: list[dict]
+    refine: bool = True          # automatic fine adjustment on the board edges
 
 
 class Toggle(BaseModel):
@@ -336,10 +337,30 @@ async def cal_save(cid: str, body: CalibrationIn):
         cal = CameraCalibration.from_points(cid, body.image_size, body.points, ctx.spec)
     except CalibrationError as e:
         raise HTTPException(400, str(e))
+    refine = None
+    if body.refine and cid in ctx.sources:
+        cal, refine = await ctx.auto_refine(cal)
     ctx.set_calibration(cid, cal)
     ctx.engine.request_reference()
     await ctx.push_state()
-    return cal.to_dict()
+    return {**cal.to_dict(), "refine_result": refine}
+
+
+@app.post("/api/calibration/{cid}/refine")
+async def cal_refine(cid: str):
+    """Run the automatic fine adjustment again on the stored calibration (board should be empty)."""
+    cal = ctx.calibrations().get(cid)
+    if cal is None:
+        raise HTTPException(404, "Kamera nicht kalibriert")
+    if cid not in ctx.sources:
+        raise HTTPException(400, f"Kamera {cid} nicht aktiv")
+    new, refine = await ctx.auto_refine(cal)
+    if refine and refine.get("accepted"):
+        new.tracking = None
+        ctx.set_calibration(cid, new)
+        ctx.engine.request_reference()
+        await ctx.push_state()
+    return {**new.to_dict(), "refine_result": refine}
 
 
 @app.delete("/api/calibration/{cid}")

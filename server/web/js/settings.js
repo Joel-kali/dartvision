@@ -18,6 +18,11 @@ const DETECTION = [
   ["empty_fraction", "Leeres-Board-Toleranz", "Unterschied zum Referenzbild, unter dem das Board als leer gilt.", 0.0005],
   ["max_dart_area", "Max. Dartfläche", "Größere Änderungen gelten als Person/Hand.", 0.005],
 ];
+const DETECTION_SWITCHES = [
+  ["normalize_light", "Lichtausgleich", "Gleicht Helligkeits- und Belichtungsänderungen zwischen zwei Bildern aus."],
+  ["shadow_suppression", "Schatten ignorieren", "Erkennt Schatten der Darts auf dem Board (gleiche Stelle in allen Kameras) und blendet sie aus."],
+  ["auto_tracking", "Kameras automatisch nachführen", "Prüft bei leerem Board die Lage der Board-Kanten und korrigiert kleine Kamerabewegungen."],
+];
 const BOARD = [
   ["bull_inner", "Bull (innen) Radius"], ["bull_outer", "Single-Bull Radius"], ["triple_inner", "Triple innen"],
   ["triple_outer", "Triple außen"], ["double_inner", "Double innen"], ["double_outer", "Double außen"],
@@ -40,6 +45,8 @@ export async function onShow() {
       </div>
       <div class="card settings-list">
         <div class="row spread"><h2 style="margin:0">Erkennung</h2><button class="btn sm ghost" data-reset-det>Standardwerte</button></div>
+        ${DETECTION_SWITCHES.map(([k, l, d]) => `<div class="item"><div>${l}<div class="desc">${d}</div></div>
+          <label class="switch"><input type="checkbox" data-detb="${k}" ${s.detection[k] ? "checked" : ""}><span></span></label></div>`).join("")}
         ${DETECTION.map(([k, l, d, step]) => `<div class="item"><div>${l}<div class="desc">${d} <span class="muted">(Standard ${s.defaults.detection[k]})</span></div></div>
           <input type="number" step="${step}" data-det="${k}" value="${s.detection[k]}"></div>`).join("")}
         <div class="row" style="justify-content:flex-end;margin-top:10px"><button class="btn primary" data-save-det>Speichern</button></div>
@@ -62,6 +69,7 @@ export async function onShow() {
   root.querySelector("[data-save-det]").onclick = () => {
     const values = {};
     root.querySelectorAll("[data-det]").forEach((i) => (values[i.dataset.det] = Number(i.value)));
+    root.querySelectorAll("[data-detb]").forEach((i) => (values[i.dataset.detb] = i.checked));
     guard(() => api("/api/settings/detection", { method: "PUT", body: values }), "Gespeichert");
   };
   root.querySelector("[data-reset-det]").onclick = async () => {

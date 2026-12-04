@@ -132,6 +132,30 @@ class AppContext:
             self.storage.save_calibration(cid, cal.to_dict())
         self.engine.update_calibration(cid, cal)
 
+    async def still_image(self, cid: str, frames: int = 4) -> np.ndarray | None:
+        """Average of a few fresh frames of one camera (less noise for calibration)."""
+        from .detector import average_frames
+
+        src = self.sources.get(cid)
+        if src is None:
+            return None
+        f = src.latest()
+        if f is None:
+            return None
+        got = await src.next_frames(frames, f.seq - 1, timeout=2.5)
+        imgs = [fr.image for fr in got] or [f.image]
+        return average_frames(imgs)
+
+    async def auto_refine(self, cal: CameraCalibration) -> tuple[CameraCalibration, dict | None]:
+        """Automatic edge refinement of a (clicked) calibration on the current camera image."""
+        from .autocal import calibrate_with_image
+
+        img = await self.still_image(cal.cam_id)
+        if img is None:
+            return cal, {"accepted": False, "message": "Kein Kamerabild für die Auto-Feinjustierung"}
+        new, res = await asyncio.to_thread(calibrate_with_image, cal, img, self.spec)
+        return new, (res.summary() if res else None)
+
     def set_params(self, params: DetectionParams) -> None:
         self.params = params
         self.engine.params = params
@@ -156,8 +180,15 @@ class AppContext:
         src = self.sources.get(cfg.id)
         st = src.status() if src else {"id": cfg.id, "connected": False}
         cal = self.engine.calibrations.get(cfg.id)
+        eng = self.engine.status_dict()["cameras"].get(cfg.id, {}) if cfg.id in self.engine.cams else {}
         return {**cfg.to_dict(), **st, "name": cfg.name, "calibrated": cal is not None,
-                "calibration_rms_px": round(cal.rms_px, 2) if cal else None}
+                "calibration_rms_px": round(cal.rms_px, 2) if cal else None,
+                "auto_refined": bool(cal and cal.refine and cal.refine.get("accepted")),
+                "edge_rms_px": (cal.refine or {}).get("rms_px") if cal else None,
+                "distortion_k1": round(cal.dist[0], 4) if cal else None,
+                "tracking": cal.tracking if cal else None,
+                "health": eng.get("health") or {},
+                "calibration_warning": eng.get("calibration_warning", "")}
 
     async def broadcast(self, msg: dict) -> None:
         if not self.clients:
@@ -184,6 +215,15 @@ class AppContext:
         elif kind == "takeout":
             self.session.on_takeout()
             await self.broadcast({"type": "takeout"})
+            await self.push_state()
+        elif kind == "tracking":
+            moved = {}
+            for cid, info in ev["cameras"].items():
+                cal = self.engine.calibrations.get(cid)
+                if cal is not None:
+                    self.storage.save_calibration(cid, cal.to_dict())
+                moved[cid] = {"shift_px": info["shift_px"], "max_shift_px": info["max_shift_px"]}
+            await self.broadcast({"type": "tracking", "cameras": moved})
             await self.push_state()
         elif kind in ("removal", "disturbance", "undetected", "reference"):
             await self.broadcast({"type": kind, **{k: v for k, v in ev.items() if k != "type"}})

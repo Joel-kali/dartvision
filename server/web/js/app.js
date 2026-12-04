@@ -47,6 +47,13 @@ onState((state) => {
 
 onEvent("reference", () => toast("Referenzbild des leeren Boards aufgenommen"));
 onEvent("removal", () => toast("Dart entfernt"));
+onEvent("tracking", (msg) => {
+  for (const [cid, info] of Object.entries(msg.cameras || {})) {
+    if (info.max_shift_px < 1.5) continue;     // sub-pixel corrections happen silently
+    const name = store.state?.cameras?.find((c) => c.id === cid)?.name || cid;
+    toast(`${name} hat sich um ${String(info.shift_px).replace(".", ",")} px bewegt – Kalibrierung automatisch nachgeführt`, "warn");
+  }
+});
 
 window.addEventListener("hashchange", route);
 api("/api/settings").then((s) => setSpec(s.board)).catch(() => {});

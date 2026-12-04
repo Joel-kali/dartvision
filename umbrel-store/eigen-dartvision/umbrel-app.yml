@@ -2,9 +2,9 @@ manifestVersion: 1
 id: eigen-dartvision
 category: gaming
 name: DartVision
-version: "0.1.1"
+version: "0.2.0"
 tagline: Automatische Dart-Erkennung mit ESP32-Kameras
-icon: https://raw.githubusercontent.com/Joel-kali/umbrel-app-store/main/eigen-dartvision/icon.svg
+icon: https://raw.githubusercontent.com/joelgoerzen/umbrel-app-store/main/eigen-dartvision/icon.svg
 description: >-
   DartVision erkennt geworfene Darts automatisch über zwei oder mehr ESP32-S3-Kameras an der Dartscheibe
   und zählt die Punkte. Die Bildverarbeitung läuft komplett auf dem Umbrel: Die Kameras schicken nur
@@ -18,15 +18,22 @@ description: >-
 
   Ohne Kameras ausprobieren: In den Einstellungen den Demo-Modus aktivieren.
 developer: Joel
-website: https://github.com/Joel-kali/dartvision
+website: https://github.com/joelgoerzen/dartvision
 dependencies: []
-repo: https://github.com/Joel-kali/dartvision
-support: https://github.com/Joel-kali/dartvision/issues
+repo: https://github.com/joelgoerzen/dartvision
+support: https://github.com/joelgoerzen/dartvision/issues
 port: 8091
 gallery: []
 path: ""
 defaultUsername: ""
 defaultPassword: ""
-releaseNotes: "Behebt den Start auf Umbrel (Rechte des Datenordners)."
+releaseNotes: >-
+  Deutlich bessere Kameraerkennung: automatische Feinjustierung der Kalibrierung an den Board-Kanten,
+  Korrektur der Linsenverzeichnung, Licht- und Schattenausgleich, automatische Nachführung leicht
+  verschobener Kameras und Hinweise zur Bildqualität pro Kamera.
+
+
+  Neu: Tab Aufnahme für Testaufnahmen. Echte Würfe werden mit Kamerabildern aufgezeichnet, bestätigt
+  oder korrigiert und als ZIP-Datei exportiert, damit die Erkennung gezielt verbessert werden kann.
 submitter: Joel
 submission: ""

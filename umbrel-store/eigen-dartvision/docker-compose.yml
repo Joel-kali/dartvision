@@ -11,7 +11,7 @@ services:
       # PROXY_AUTH_ADD: "false"
 
   web:
-    image: ghcr.io/joel-kali/dartvision:0.1.1@sha256:2b534ff81741cd723df9dd5bd1fcb607e51fb0670a9c0a5f75745968f6f02cd3
+    image: ghcr.io/joelgoerzen/dartvision:0.2.0@sha256:c14530f2649bb577d68e11fe665dac048df71cac76028128b223c0ab78e39fcd
     restart: on-failure
     stop_grace_period: 10s
     volumes:

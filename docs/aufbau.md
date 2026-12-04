@@ -60,9 +60,9 @@ Kontrolle im Browser: `http://<kamera-ip>/` zeigt ein Vorschaubild und den Statu
 
 1. Code auf GitHub hochladen, z. B. als Repository `dartvision`.
    Beim Pushen eines Tags `v0.1.0` baut GitHub Actions automatisch das Docker-Image für den Pi
-   (`ghcr.io/Joel-kali/dartvision:0.1.0`). Danach in GitHub unter *Packages* das Paket auf **public** stellen.
+   (`ghcr.io/joelgoerzen/dartvision:0.1.0`). Danach in GitHub unter *Packages* das Paket auf **public** stellen.
 2. Den Inhalt von `umbrel-store/` in ein **eigenes** Repository legen (z. B. `dartvision-umbrel-store`).
-   In `docker-compose.yml` und `umbrel-app.yml` dabei `Joel-kali` ersetzen.
+   In `docker-compose.yml` und `umbrel-app.yml` dabei `joelgoerzen` durch den eigenen GitHub-Namen ersetzen.
 3. In Umbrel: *App Store → ⋯ → Community App Stores* → URL des Store-Repositorys hinzufügen → **DartVision** installieren.
 4. Öffnen: `http://umbrel.local:8091`
 
@@ -70,7 +70,7 @@ Kontrolle im Browser: `http://<kamera-ip>/` zeigt ein Vorschaubild und den Statu
 
 ```bash
 ssh umbrel@umbrel.local
-git clone https://github.com/Joel-kali/dartvision.git && cd dartvision
+git clone https://github.com/joelgoerzen/dartvision.git && cd dartvision
 docker compose up -d --build        # → http://umbrel.local:8091
 ```
 
